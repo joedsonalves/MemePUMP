@@ -1,0 +1,16 @@
+# Everything the bot writes at runtime lives in data/, and none of it belongs
+# in git: the database, the logs, and above all the bot's Chrome profile,
+# which holds my logged-in pump.fun session.
+data/*
+!data/.gitkeep
+
+node_modules/
+.env
+*.log
+
+MemePUMP-Vault/.obsidian/workspace*.json
+MemePUMP-Vault/.obsidian/cache
+
+Thumbs.db
+desktop.ini
+.DS_Store
