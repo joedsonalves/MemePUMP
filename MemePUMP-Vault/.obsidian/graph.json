@@ -1,0 +1,14 @@
+{
+  "colorGroups": [
+    { "query": "path:strategy", "color": { "a": 1, "rgb": 16750848 } },
+    { "query": "path:decisions", "color": { "a": 1, "rgb": 3900150 } },
+    { "query": "path:measurements", "color": { "a": 1, "rgb": 2263842 } },
+    { "query": "path:reference", "color": { "a": 1, "rgb": 10181046 } },
+    { "query": "path:traps", "color": { "a": 1, "rgb": 15158332 } },
+    { "query": "path:rules", "color": { "a": 1, "rgb": 1752220 } },
+    { "query": "path:prompts", "color": { "a": 1, "rgb": 9807270 } },
+    { "query": "path:sessions", "color": { "a": 1, "rgb": 15844367 } }
+  ],
+  "showTags": false,
+  "showOrphans": true
+}
