@@ -1,0 +1,216 @@
+// sqlite through node:sqlite, no ORM. The schema only ever moves forward:
+// a new column goes into a new migration at the end of MIGRATIONS, never
+// into one that already ran on my database.
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+
+const MIGRATIONS: string[] = [
+  // 1 — the floor.
+  `
+  create table settings (
+    key text primary key,
+    value text not null,
+    updated_at integer not null
+  );
+
+  -- Every time I track the board I get a new list. Old lists stay, so I can
+  -- see what the board looked like when a trade was taken.
+  create table target_lists (
+    id integer primary key,
+    created_at integer not null,
+    source text not null,
+    period text,
+    sort text,
+    size integer,
+    note text,
+    active integer not null default 0
+  );
+
+  create table targets (
+    id integer primary key,
+    list_id integer not null references target_lists(id),
+    rank integer,
+    sol_address text not null,
+    evm_address text,
+    evm_checked_at integer,
+    username text,
+    pnl_usd real,
+    realized_pnl_usd real,
+    unrealized_pnl_usd real,
+    positions_count integer,
+    paused integer not null default 0,
+    removed integer not null default 0,
+    note text,
+    buys_seen integer not null default 0,
+    last_buy_at integer,
+    unique (list_id, sol_address)
+  );
+
+  -- Every buy a target makes, copied or not. A skipped one carries its reason.
+  create table signals (
+    id integer primary key,
+    received_at integer not null,
+    trade_at integer,
+    chain text not null,
+    target_id integer,
+    target_sol text not null,
+    trader text not null,
+    mint text not null,
+    symbol text,
+    name text,
+    amount_usd real,
+    price_usd real,
+    market_cap_usd real,
+    fee_rate real,
+    program text,
+    tx text not null,
+    decision text not null,
+    reason text,
+    position_id integer
+  );
+  create unique index signals_trade on signals (tx, mint, trader);
+  create index signals_received on signals (received_at);
+
+  create table positions (
+    id integer primary key,
+    signal_id integer,
+    mode text not null,
+    chain text not null,
+    mint text not null,
+    symbol text,
+    name text,
+    target_sol text,
+    status text not null,
+    day text not null,
+    opened_at integer not null,
+    cost_usd real,
+    tokens real,
+    entry_price_usd real,
+    fee_rate real,
+    last_price_usd real,
+    last_price_at integer,
+    peak_price_usd real,
+    closed_at integer,
+    exit_reason text,
+    proceeds_usd real,
+    pnl_usd real,
+    error text,
+    latency text
+  );
+  create index positions_day_mint on positions (day, mint);
+
+  create table trades (
+    id integer primary key,
+    position_id integer not null references positions(id),
+    side text not null,
+    mode text not null,
+    at integer not null,
+    usd real,
+    tokens real,
+    price_usd real,
+    fee_usd real,
+    tx text,
+    source text not null
+  );
+
+  -- One row: the balance I trade with and the simulated Phantom balance.
+  create table bank (
+    id integer primary key check (id = 1),
+    balance_usd real not null,
+    phantom_usd real not null default 0,
+    updated_at integer not null
+  );
+
+  create table sweeps (
+    id integer primary key,
+    at integer not null,
+    day text not null,
+    amount_usd real not null,
+    reason text not null,
+    balance_before real not null,
+    balance_after real not null,
+    mode text not null,
+    status text not null
+  );
+
+  create table events (
+    id integer primary key,
+    at integer not null,
+    level text not null,
+    kind text not null,
+    message text not null,
+    data text
+  );
+  create index events_at on events (at);
+  `,
+];
+
+export type Row = Record<string, unknown>;
+
+export class Store {
+  readonly db: DatabaseSync;
+  readonly file: string;
+
+  constructor(file: string) {
+    this.file = file;
+    if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    // WAL lets the dashboard read while the engine writes.
+    this.db.exec('pragma journal_mode = wal; pragma foreign_keys = on; pragma busy_timeout = 5000;');
+    this.migrate();
+  }
+
+  get schemaVersion(): number {
+    return Number(this.getMeta('schema_version') ?? 0);
+  }
+
+  private migrate(): void {
+    this.db.exec('create table if not exists meta (key text primary key, value text not null)');
+    for (let v = this.schemaVersion; v < MIGRATIONS.length; v++) {
+      this.tx(() => {
+        this.db.exec(MIGRATIONS[v]!);
+        this.setMeta('schema_version', String(v + 1));
+      });
+    }
+  }
+
+  getMeta(key: string): string | undefined {
+    const row = this.get<{ value: string }>('select value from meta where key = ?', key);
+    return row?.value;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.run('insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value', key, value);
+  }
+
+  run(sql: string, ...params: SQLInputValue[]): { changes: number; lastId: number } {
+    const r = this.db.prepare(sql).run(...params);
+    return { changes: Number(r.changes), lastId: Number(r.lastInsertRowid) };
+  }
+
+  get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    return this.db.prepare(sql).get(...params) as T | undefined;
+  }
+
+  all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.db.prepare(sql).all(...params) as T[];
+  }
+
+  // I nest nothing here: a transaction inside a transaction would be a bug.
+  tx<T>(fn: () => T): T {
+    this.db.exec('begin');
+    try {
+      const out = fn();
+      this.db.exec('commit');
+      return out;
+    } catch (e) {
+      this.db.exec('rollback');
+      throw e;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
