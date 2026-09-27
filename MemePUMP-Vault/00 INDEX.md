@@ -1,0 +1,54 @@
+# MemePUMP — the brain
+
+Copy-trading **pump.fun's own top-traders board**: pin the top N wallets, read
+every trade they make from pump.fun's realtime feed, buy what they buy with
+the whole bankroll, sell everything at +10%.
+
+Siblings in `MEU PROJETOS - PROGRAMAS`: **MemeSol** follows a few hand-picked
+wallets through long holds; **Memetic** trades the fast market on its own.
+MemePUMP is a scalper that lets pump.fun's board pick the wallets. **Advice
+does not transfer between them without checking.**
+
+> Resuming a session? Start at **[[State of play]]**.
+
+## Strategy
+
+- [[State of play]] — what runs, how, and what is open
+
+## Decisions
+
+- [[ADR 001 - pump.fun's own feed is the surveillance layer]]
+- [[ADR 002 - The browser is the execution layer]]
+- [[ADR 003 - Only a trade is a signal]]
+- [[ADR 004 - One position, the whole bankroll]]
+- [[ADR 005 - Paper first, sweeps simulated]]
+
+## Measurements
+
+- [[The realtime feed, measured]] — rates, bandwidth, delay, coverage
+- [[The REST endpoints, measured]] — what throttles and what does not
+
+## Reference
+
+- [[pump.fun endpoints]] — every URL the bot reads, with its shape
+- [[Trade panel selectors]] — every element the bot clicks, in pt and en
+
+## Rules
+
+- [[Zero means the rule is off]]
+- [[The manual sell always wins]]
+
+## Traps — each of these would have cost money
+
+- [[The open positions list shows gifts as buys]]
+- [[The lite feed drops a sixth of the trades]]
+
+## Prompts
+
+- [[Prompt v1 - as I wrote it]]
+- [[Prompt v2 - ambiguities resolved]]
+- [[Prompt v3 - acceptance and guard-rails]]
+
+## Sessions
+
+- [[2026-09-27 - The feed is free]]
