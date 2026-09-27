@@ -1,0 +1,4 @@
+# I keep every text file in LF so the diffs are the same on any machine,
+# except the .bat files: cmd.exe misreads a batch file saved with LF.
+* text=auto eol=lf
+*.bat text eol=crlf
