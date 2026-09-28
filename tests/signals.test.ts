@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { decide, entriesToday, recordSignal, type GateContext } from '../src/signals.ts';
+import { DEFAULTS } from '../src/settings.ts';
+import type { Trade } from '../src/feed/trade.ts';
+import { tempStore } from './helpers.ts';
+
+const NOW = Date.UTC(2026, 8, 27, 23, 0, 10);
+
+function buy(over: Partial<Trade> = {}): Trade {
+  return {
+    chain: 'solana',
+    tx: 'tx1',
+    at: NOW - 2000,
+    trader: 'BvApEL9H3nnn2mezyUQQsSxvnwwBpkVFF3Yh61MZSruZ',
+    side: 'buy',
+    mint: 'Fk1pV2iKFkudu1TYQxCVRTZUqxSJKqSjo4epre3dpump',
+    amountUsd: 120,
+    priceUsd: 0.0000049,
+    tokens: 24_000_000,
+    marketCapUsd: 4870,
+    feeUsd: 1.5,
+    program: 'pump',
+    symbol: 'scoobert',
+    name: 'scoobert',
+    ...over,
+  };
+}
+
+function ctx(over: Partial<GateContext> = {}, settings: Partial<typeof DEFAULTS> = {}): GateContext {
+  return { settings: { ...DEFAULTS, ...settings }, now: NOW, target: { paused: 0 }, enginePaused: false, inPosition: false, sweepPending: false, entriesToday: 0, ...over };
+}
+
+test('a fresh $120 buy by an active target, while flat, is copied', () => {
+  assert.deepEqual(decide(buy(), ctx()), { copy: true });
+});
+
+test('a sell is never a signal to buy', () => {
+  assert.equal(decide(buy({ side: 'sell' }), ctx()).reason, 'não é compra');
+});
+
+test('below my $50 minimum is skipped, and 0 turns the minimum off', () => {
+  assert.match(decide(buy({ amountUsd: 49.99 }), ctx()).reason ?? '', /abaixo do mínimo/);
+  assert.deepEqual(decide(buy({ amountUsd: 0.5 }), ctx({}, { MIN_TARGET_BUY_USD: 0 })), { copy: true });
+});
+
+test('one entry per coin per day, and 0 lifts the limit', () => {
+  assert.equal(decide(buy(), ctx({ entriesToday: 1 })).reason, 'já operada hoje');
+  assert.deepEqual(decide(buy(), ctx({ entriesToday: 5 }, { ENTRIES_PER_COIN_PER_DAY: 0 })), { copy: true });
+});
+
+test('in a position, a new signal waits for nothing: it is skipped', () => {
+  assert.equal(decide(buy(), ctx({ inPosition: true })).reason, 'em posição');
+});
+
+test('an old signal is skipped, and 0 accepts any age', () => {
+  assert.match(decide(buy({ at: NOW - 45_000 }), ctx()).reason ?? '', /sinal velho \(45s\)/);
+  assert.deepEqual(decide(buy({ at: NOW - 45_000 }), ctx({}, { MAX_SIGNAL_AGE_SEC: 0 })), { copy: true });
+});
+
+test('the chain and coin filters', () => {
+  const evm = buy({ chain: 'eip155:1', program: 'uniswap_v4' });
+  assert.deepEqual(decide(evm, ctx()), { copy: true }, 'cross-chain is allowed by default');
+  assert.match(decide(evm, ctx({}, { ALLOWED_CHAINS: 'solana' })).reason ?? '', /rede fora do filtro/);
+  assert.match(decide(buy({ program: 'raydium_cpmm' }), ctx({}, { ALLOWED_PROGRAMS: 'pump' })).reason ?? '', /fora do pump.fun/);
+  assert.deepEqual(decide(buy({ program: 'pump_amm' }), ctx({}, { ALLOWED_PROGRAMS: 'pump' })), { copy: true });
+});
+
+test('the first gate that fails is the reason shown', () => {
+  const d = decide(buy({ amountUsd: 10 }), ctx({ target: { paused: 1 }, inPosition: true, enginePaused: true }));
+  assert.equal(d.reason, 'alvo pausado');
+  assert.equal(decide(buy(), ctx({ enginePaused: true, inPosition: true })).reason, 'bot pausado');
+  assert.equal(decide(buy(), ctx({ sweepPending: true, inPosition: true })).reason, 'resgate pendente');
+});
+
+test('the same trade recorded twice is stored once, and the second call says so', () => {
+  const store = tempStore();
+  const target = { id: 7, sol_address: 'BvApEL9H3nnn2mezyUQQsSxvnwwBpkVFF3Yh61MZSruZ' };
+  const first = recordSignal(store, buy(), target, { copy: true }, NOW);
+  const second = recordSignal(store, buy(), target, { copy: true }, NOW + 5);
+  assert.ok(first);
+  assert.equal(first.decision, 'copy');
+  assert.ok(Math.abs((first.fee_rate ?? 0) - 1.5 / 120) < 1e-12);
+  assert.equal(second, null);
+});
+
+test('a failed buy does not count as today\'s entry', () => {
+  const store = tempStore();
+  const insert = (status: string) =>
+    store.run("insert into positions (mode, chain, mint, status, day, opened_at) values ('paper', 'solana', 'M', ?, '2026-09-27', 1)", status);
+  insert('failed');
+  assert.equal(entriesToday(store, 'M', '2026-09-27'), 0);
+  insert('closed');
+  assert.equal(entriesToday(store, 'M', '2026-09-27'), 1);
+  assert.equal(entriesToday(store, 'M', '2026-09-28'), 0, 'tomorrow the coin can be copied again');
+});
