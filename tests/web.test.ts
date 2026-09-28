@@ -86,6 +86,16 @@ test('going live needs the confirmation, going back does not', async () => {
   });
 });
 
+test('the calendar answers a month, and refuses a month that does not exist', async () => {
+  await withServer(async (base) => {
+    const ok = await (await fetch(base + '/api/calendar?year=2026&month=9')).json();
+    assert.equal(ok.ok, true);
+    assert.equal(ok.mode, 'paper', 'the current mode by default');
+    assert.deepEqual(ok.days, []);
+    assert.equal((await fetch(base + '/api/calendar?year=2026&month=13')).status, 400);
+  });
+});
+
 test('selling with no position says so instead of pretending', async () => {
   await withServer(async (base) => {
     const r = await (await post(base, '/api/sell', {}, { origin: base, 'content-type': 'application/json' })).json();
