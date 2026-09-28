@@ -18,6 +18,7 @@ import { recentSignals } from '../signals.ts';
 import type { Store } from '../store.ts';
 import type { Targets } from '../targets.ts';
 import { lastTriageRun } from '../triage.ts';
+import { monthPnl, type CalendarMode } from '../calendar.ts';
 
 export interface ServerDeps {
   engine: Engine;
@@ -206,6 +207,17 @@ export function createServer(d: ServerDeps): http.Server {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, snapshot(d));
+      if (req.method === 'GET' && url.pathname === '/api/calendar') {
+        // One month of daily P&L. The mode defaults to the one I am trading in.
+        const year = Number(url.searchParams.get('year'));
+        const month = Number(url.searchParams.get('month'));
+        const m = url.searchParams.get('mode');
+        const mode: CalendarMode = m === 'paper' || m === 'live' || m === 'all' ? m : d.settings.get('MODE');
+        if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+          return send(res, 400, { ok: false, error: 'ano ou mês inválido' });
+        }
+        return send(res, 200, { ok: true, ...monthPnl(d.store, year, month, d.settings.get('TIMEZONE'), mode) });
+      }
       if (req.method === 'GET' && url.pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         res.write(`event: state\ndata: ${JSON.stringify(snapshot(d))}\n\n`);
