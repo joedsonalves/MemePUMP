@@ -109,17 +109,31 @@ export async function selectSide(page: Page, side: 'buy' | 'sell'): Promise<void
   }
 }
 
+// The big button under the amount. I find it by shape rather than by its
+// words, because the cross-chain panel words it differently: it is the only
+// button in the panel with no aria-label that is not a tab, not Max and not
+// one of the dollar presets. Its text is then read and judged separately.
 function mainButton(page: Page): Locator {
-  return panelOf(page).locator('button').filter({ hasText: LABEL.any }).first();
+  return panelOf(page)
+    .locator('button:not([role="tab"]):not([aria-label])')
+    .filter({ hasNotText: /^\s*(\$\s?\d[\d.,]*|\d+%|m[aá]x|USD\S*|[12])\s*$/i })
+    .first();
 }
 
+// textContent, not innerText: CSS can restyle what I see (the MAX button is
+// "Max" in the page and upper-cased by a class), but the page's own text is
+// what the site's code wrote.
 export async function mainLabel(page: Page): Promise<string> {
   const b = mainButton(page);
-  return (await b.count()) ? (await b.innerText()).replace(/\s+/g, ' ').trim() : '';
+  return (await b.count()) ? ((await b.textContent()) ?? '').replace(/\s+/g, ' ').trim() : '';
 }
 
+// "Amount in USD" on the Solana panel, "Enter amount in USD" on the
+// cross-chain one (and "Digite o valor em USD" if the site is in Portuguese).
+const AMOUNT_USD = 'input[inputmode="decimal"][aria-label*="USD"]';
+
 export async function amountUsd(page: Page): Promise<number> {
-  const input = panelOf(page).locator('input[aria-label="Amount in USD"]');
+  const input = panelOf(page).locator(AMOUNT_USD).first();
   if (!(await input.count())) return NaN;
   const v = (await input.inputValue()).replace(/[^0-9.]/g, '');
   return v ? Number(v) : NaN;
@@ -128,14 +142,18 @@ export async function amountUsd(page: Page): Promise<number> {
 // MAX fills the box with everything I have. I wait until the main button
 // reacts, so the label I read next belongs to the new amount.
 export async function pressMax(page: Page): Promise<string> {
-  const max = panelOf(page).getByRole('button', { name: 'MAX', exact: true });
+  // The button's text is "Max"; only a CSS class shows it as MAX, so an exact
+  // "MAX" never matched — that is what the first paper run tripped on. The
+  // cross-chain panel says "Máx" when the site is in Portuguese.
+  const max = panelOf(page).getByRole('button', { name: /^m[aá]x$/i });
+  await max.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
   if (!(await max.count())) throw new PanelError('Não achei o botão MAX');
   await max.click();
   await page
     .waitForFunction(
       (re) => {
         const btns = [...document.querySelectorAll('section button')] as HTMLElement[];
-        return btns.some((b) => new RegExp(re).test(b.innerText.trim()) && !/^Enter an amount/.test(b.innerText.trim()));
+        return btns.some((b) => new RegExp(re).test((b.textContent ?? '').trim()) && !/^Enter an amount/.test((b.textContent ?? '').trim()));
       },
       LABEL.any.source,
       { timeout: 2500 },
@@ -241,8 +259,8 @@ export async function healthCheck(page: Page, mint: string, login: { loggedIn: b
   };
   await has('aba Compra', panel.locator('button[role="tab"][id$="trigger-buy"]'));
   await has('aba Venda', panel.locator('button[role="tab"][id$="trigger-sell"]'));
-  await has('valor em US$', panel.locator('input[aria-label="Amount in USD"]'));
-  await has('botão MAX', panel.getByRole('button', { name: 'MAX', exact: true }), true);
+  await has('valor em US$', panel.locator(AMOUNT_USD));
+  await has('botão MAX', panel.getByRole('button', { name: /^m[aá]x$/i }), true);
   await has('grupo Venda rápida', panel.locator('[role="group"][aria-label="Quick sell"]'), true);
   await has('venda rápida 100%', quickSellButton(page, 100), true);
   const label = await mainLabel(page);
