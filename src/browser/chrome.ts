@@ -38,13 +38,15 @@ export interface BrowserInfo {
   address: string | null;
   url: string;
   lastError: string;
+  // Until when the login saved in the bot's profile holds without me.
+  sessionExpiresAt: number | null;
 }
 
 export class BotBrowser {
   private browser: Browser | null = null;
   private page: Page | null = null;
   private starting: Promise<Page> | null = null;
-  info: BrowserInfo = { status: 'off', loggedIn: null, address: null, url: '', lastError: '' };
+  info: BrowserInfo = { status: 'off', loggedIn: null, address: null, url: '', lastError: '', sessionExpiresAt: null };
 
   isConnected(): boolean {
     return !!this.browser?.isConnected() && !!this.page && !this.page.isClosed();
@@ -154,6 +156,12 @@ export class BotBrowser {
     }, FRONTEND_API);
     this.info.loggedIn = !!who;
     this.info.address = who;
+    // The login lives on disk in the bot's own profile: pump.fun's auth_token
+    // (14 days) and Privy's session (30 days), renewed by Privy's refresh
+    // token each time the site is used. Nothing is copied out of Chrome.
+    const cookies = await page.context().cookies(['https://pump.fun']).catch(() => []);
+    const ends = cookies.filter((c) => (c.name === 'auth_token' || c.name === 'privy-session') && c.expires > 0).map((c) => c.expires * 1000);
+    this.info.sessionExpiresAt = who && ends.length ? Math.max(...ends) : null;
     return this.info;
   }
 
