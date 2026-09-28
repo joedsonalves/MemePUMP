@@ -59,7 +59,7 @@ const fmt = {
 
 const CHAINS = { solana: 'Solana', 'eip155:1': 'Ethereum', 'eip155:8453': 'Base', 'eip155:56': 'BSC' };
 const chainName = (c) => CHAINS[c] || c || '—';
-const EXIT = { tp: 'take profit', sl: 'stop loss', time: 'tempo máximo', manual: 'venda manual', target_sold: 'alvo vendeu' };
+const EXIT = { tp: 'take profit', trail: 'trailing stop', sl: 'stop loss', time: 'tempo máximo', manual: 'venda manual', target_sold: 'alvo vendeu' };
 const STATUS = { opening: 'comprando', open: 'aberta', closing: 'vendendo', closed: 'fechada', failed: 'falhou' };
 
 // I only replace a piece of the page when its markup actually changed, so a
@@ -268,6 +268,21 @@ function latencyChips(json) {
     .join(' ');
 }
 
+// Where each exit rule would sell, in dollars of position value.
+function exitChips(p, tp) {
+  const chips = [];
+  if (p.exit_mode === 'trailing') {
+    const t = p.trail;
+    if (!t) chips.push('<span class="chip">trailing</span>');
+    else if (t.armed) chips.push(`<span class="chip gain">trailing armado · pico ${fmt.usd(t.peak_value)} · vende em ${fmt.usd(t.stop_value)}</span>`);
+    else chips.push(`<span class="chip info">trailing arma em ${fmt.usd(t.arm_value)} (+${esc(tp)}%)</span>`);
+  } else if (tp > 0 && p.cost_usd) {
+    chips.push(`<span class="chip gain">stop win em ${fmt.usd(p.cost_usd * (1 + tp / 100))} (+${esc(tp)}%)</span>`);
+  }
+  chips.push(p.stop_value ? `<span class="chip loss">stop loss em ${fmt.usd(p.stop_value)}</span>` : '<span class="chip warn">sem stop loss</span>');
+  return chips.join(' ');
+}
+
 // The sell button sits in its own slot that only changes with the
 // position's status, so four price updates a second never replace it.
 function renderPosition() {
@@ -297,7 +312,7 @@ function renderPosition() {
     $('#pos-main'),
     `${head}
     <div class="big ${pnl > 0 ? 'gain' : pnl < 0 ? 'loss' : ''}" style="margin-top:10px">${fmt.pct(pnl)}</div>
-    ${tp > 0 ? `<div class="bar ${pnl < 0 ? 'loss' : ''}"><i style="width:${progress.toFixed(1)}%"></i></div><div class="bar-legend"><span>entrada</span><span>take profit +${esc(tp)}%</span></div>` : ''}
+    ${tp > 0 ? `<div class="bar ${pnl < 0 ? 'loss' : ''}"><i style="width:${progress.toFixed(1)}%"></i></div><div class="bar-legend"><span>entrada</span><span>${p.exit_mode === 'trailing' ? `arma o trailing em +${esc(tp)}%` : `take profit +${esc(tp)}%`}</span></div>` : ''}
     <div class="kv">
       <div><span>Custo</span><b>${fmt.usd(p.cost_usd)}</b></div>
       <div><span>Valor agora</span><b>${fmt.usd(p.value_now)}</b></div>
@@ -307,6 +322,7 @@ function renderPosition() {
       <div><span>Tempo</span><b>${fmt.ago(p.opened_at)}</b></div>
     </div>
     ${p.error ? `<div class="row warn">${esc(p.error)}</div>` : ''}
+    <div class="row">${exitChips(p, tp)}</div>
     <div class="row">${latencyChips(p.latency)}</div>`,
   );
   setHTML($('#pos-actions'), `<button class="btn danger" data-action="sell" ${p.status === 'closing' ? 'disabled' : ''}>${p.status === 'closing' ? 'Vendendo…' : 'Vender agora (100%)'}</button>`);
@@ -403,6 +419,7 @@ function renderHistory() {
       return `<tr>
         <td>${fmt.time(p.opened_at)}</td>
         <td>${coinLink(p.mint, p.symbol || fmt.short(p.mint))}</td>
+        <td>${profileLink(p.target_sol, p.target_name || '')}</td>
         <td><span class="chip ${p.mode === 'live' ? 'loss' : 'info'}">${p.mode === 'live' ? 'real' : 'papel'}</span></td>
         <td class="num">${fmt.usd(p.cost_usd)}</td>
         <td class="num">${fmt.usd(p.proceeds_usd)}</td>
@@ -419,7 +436,7 @@ function renderHistory() {
   setHTML(
     $('#card-history .body'),
     rows
-      ? `<div class="table-wrap"><table><thead><tr><th>Aberta</th><th>Moeda</th><th>Modo</th><th class="num">Custo</th><th class="num">Saída</th><th class="num">Resultado</th><th class="num">%</th><th>Motivo</th><th>Duração</th><th>Status</th><th class="num">Sinal→compra</th><th>Obs.</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `<div class="table-wrap"><table><thead><tr><th>Aberta</th><th>Moeda</th><th>Alvo</th><th>Modo</th><th class="num">Custo</th><th class="num">Saída</th><th class="num">Resultado</th><th class="num">%</th><th>Motivo</th><th>Duração</th><th>Status</th><th class="num">Sinal→compra</th><th>Obs.</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<div class="empty">Nenhuma operação ainda.</div>`,
   );
 }
