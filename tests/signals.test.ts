@@ -76,6 +76,19 @@ test('a creator buying its own coin is skipped — Gladey\'s launches — and th
   assert.match(decide(evmLaunch, ctx()).reason ?? '', /criador/);
 });
 
+test('a buy in the second the coin was born is a launch buy, even behind a throwaway creator', () => {
+  // Gladey's Chip, 10:43:38: signed by Gladey with CreateV2 + Buy, while the
+  // feed names another address as the creator.
+  const born = NOW - 2000;
+  const chip = buy({ at: born + 400, coinCreatedAt: born, creator: '5vmMZ5ThrowawayCreatorAddressThatIsNotTheTrdr' });
+  assert.equal(decide(chip, ctx()).reason, 'compra no lançamento da moeda (mesmo segundo da criação)');
+  assert.equal(decide(buy({ at: born, coinCreatedAt: born + 900 }), ctx()).reason, 'compra no lançamento da moeda (mesmo segundo da criação)', 'the trade stamp can sit just before the ms birth');
+  // xanse's Heist: bought 46 s after the launch — a sniper, not the launch.
+  assert.deepEqual(decide(buy({ at: NOW - 1000, coinCreatedAt: NOW - 47_000 }), ctx()), { copy: true });
+  assert.deepEqual(decide(buy({ coinCreatedAt: 0 }), ctx()), { copy: true }, 'an unknown birth is not a reason');
+  assert.deepEqual(decide(chip, ctx({}, { SKIP_CREATOR_BUYS: false })), { copy: true }, 'the switch turns it off');
+});
+
 test('the first gate that fails is the reason shown', () => {
   const d = decide(buy({ amountUsd: 10 }), ctx({ target: { paused: 1 }, inPosition: true, enginePaused: true }));
   assert.equal(d.reason, 'alvo pausado');
