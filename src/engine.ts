@@ -22,7 +22,7 @@ import type { Settings } from './settings.ts';
 import { decide, entriesToday, markSignal, recordSignal, type SignalRow } from './signals.ts';
 import type { Store } from './store.ts';
 import { resolveEvmAddresses, type TargetIndex, type TargetRow, type Targets } from './targets.ts';
-import { gatherEvidence, ruleVerdict, runTriage, type Runner, type TriageResult } from './triage.ts';
+import { gatherEvidence, ruleVerdict, runTriage, saveTriageRun, verdicts, type Runner, type TriagePick, type TriageResult, type WalletEvidence } from './triage.ts';
 
 export interface EngineDeps {
   store: Store;
@@ -472,18 +472,31 @@ export class Engine extends EventEmitter {
     return { count: board.length };
   }
 
+  // Two stages: rules drop the launchers, then Claude reads the rest. Every
+  // run is saved with the verdict of each wallet, failed runs included, so
+  // the dashboard can show why each one was kept or dropped.
   async runTriage(): Promise<void> {
     if (this.triage.running) return;
     const s = this.d.settings.all();
     const list = this.d.targets.list();
     if (!list.length) {
       this.triage.error = 'Rastreie o ranking antes da triagem';
+      this.emit('triage');
       return;
     }
+    const sourceList = this.d.targets.activeList();
+    const started = this.now();
     this.triage = { running: true, step: `lendo ${list.length} carteiras: 24 h de posições fechadas e moedas criadas`, last: this.triage.last, error: '' };
     this.emit('triage');
+    let evidence: WalletEvidence[] = [];
+    const save = (picks: TriagePick[], extra: { resultListId: number | null; costUsd: number | null; summary: string; error: string }) =>
+      saveTriageRun(
+        this.d.store,
+        { at: started, model: s.TRIAGE_MODEL, effort: s.TRIAGE_EFFORT, keep: s.TRIAGE_KEEP, sourceListId: sourceList?.id ?? null, ...extra },
+        verdicts(evidence, s.TRIAGE_MAX_CREATED_COINS, picks),
+      );
     try {
-      const evidence = await gatherEvidence(list, this.d.api, this.d.store, s.MIN_TARGET_BUY_USD, this.now, (n) => {
+      evidence = await gatherEvidence(list, this.d.api, this.d.store, s.MIN_TARGET_BUY_USD, this.now, (n) => {
         this.triage.step = `lendo as carteiras: ${n}/${list.length}`;
         this.emit('triage');
       });
@@ -508,15 +521,21 @@ export class Engine extends EventEmitter {
         return { rank: i + 1, walletAddress: p.address, username: t.username ?? '', pnlUsd: t.pnl_usd ?? 0, realizedPnlUsd: t.realized_pnl_usd ?? 0, unrealizedPnlUsd: t.unrealized_pnl_usd ?? 0, positionsCount: t.positions_count ?? 0 };
       });
       const notes = new Map(r.selected.map((p) => [p.address, `${p.score ?? '?'} — ${p.reason}`]));
-      const active = this.d.targets.activeList();
-      this.d.targets.pin(entries, { source: 'triage', period: active?.period ?? undefined, sort: active?.sort ?? undefined, note: `triagem ${s.TRIAGE_MODEL}/${s.TRIAGE_EFFORT}: ${r.selected.length} de ${list.length}` }, notes);
+      const pinned = this.d.targets.pin(
+        entries,
+        { source: 'triage', period: sourceList?.period ?? undefined, sort: sourceList?.sort ?? undefined, note: `triagem ${s.TRIAGE_MODEL}/${s.TRIAGE_EFFORT}: ${r.selected.length} de ${list.length}, ${dropped} por regra` },
+        notes,
+      );
       this.refreshIndex();
+      save(r.selected, { resultListId: pinned.id, costUsd: r.costUsd, summary: r.summary, error: '' });
       this.triage = { running: false, step: '', last: { ...r, at: this.now() }, error: '' };
-      this.d.log.info(`Triagem: fiquei com ${r.selected.length} de ${list.length} (${s.TRIAGE_MODEL}, ${s.TRIAGE_EFFORT}${r.costUsd !== null ? `, US$ ${r.costUsd.toFixed(2)}` : ''})`, 'triage');
+      this.d.log.info(`Triagem: fiquei com ${r.selected.length} de ${list.length}; ${dropped} descartadas por regra (${s.TRIAGE_MODEL}, ${s.TRIAGE_EFFORT}${r.costUsd !== null ? `, US$ ${r.costUsd.toFixed(2)}` : ''})`, 'triage');
       this.emit('targets');
     } catch (e) {
-      this.triage = { running: false, step: '', last: this.triage.last, error: (e as Error).message };
-      this.d.log.warn(`Triagem falhou: ${(e as Error).message}`, 'triage');
+      const message = (e as Error).message;
+      if (evidence.length) save([], { resultListId: null, costUsd: null, summary: '', error: message });
+      this.triage = { running: false, step: '', last: this.triage.last, error: message };
+      this.d.log.warn(`Triagem falhou: ${message} — a lista de alvos não mudou`, 'triage');
     }
     this.emit('triage');
   }

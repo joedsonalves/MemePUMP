@@ -247,6 +247,100 @@ export function parseTriageOutput(stdout: string, allowed: Set<string>, keep: nu
   return { selected, summary: typeof body.summary === 'string' ? body.summary.slice(0, 1000) : '', costUsd: typeof envelope.total_cost_usd === 'number' ? envelope.total_cost_usd : null };
 }
 
+// ── the record of each run ──────────────────────────────────────────────
+
+export type Verdict = 'kept' | 'rule' | 'not_selected';
+
+export interface TriageItem {
+  evidence: WalletEvidence;
+  verdict: Verdict;
+  reason: string;
+  score: number | null;
+}
+
+export interface TriageRunRow {
+  id: number;
+  at: number;
+  model: string | null;
+  effort: string | null;
+  keep: number | null;
+  source_list_id: number | null;
+  result_list_id: number | null;
+  evaluated: number | null;
+  dropped: number | null;
+  kept: number | null;
+  cost_usd: number | null;
+  summary: string | null;
+  error: string | null;
+}
+
+// The verdict of every wallet: dropped by a rule, kept by the model with its
+// score and reason, or not chosen.
+export function verdicts(evidence: WalletEvidence[], maxCreatedCoins: number, picks: TriagePick[]): TriageItem[] {
+  const picked = new Map(picks.map((p, i) => [p.address, { ...p, order: i }]));
+  return evidence.map((e) => {
+    const rule = ruleVerdict(e, maxCreatedCoins);
+    if (rule) return { evidence: e, verdict: 'rule' as const, reason: rule, score: null };
+    const p = picked.get(e.address);
+    return p ? { evidence: e, verdict: 'kept' as const, reason: p.reason, score: p.score } : { evidence: e, verdict: 'not_selected' as const, reason: '', score: null };
+  });
+}
+
+export function saveTriageRun(
+  store: Store,
+  run: { at: number; model: string; effort: string; keep: number; sourceListId: number | null; resultListId: number | null; costUsd: number | null; summary: string; error: string },
+  items: TriageItem[],
+): number {
+  return store.tx(() => {
+    const { lastId } = store.run(
+      'insert into triage_runs (at, model, effort, keep, source_list_id, result_list_id, evaluated, dropped, kept, cost_usd, summary, error) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      run.at,
+      run.model,
+      run.effort,
+      run.keep,
+      run.sourceListId,
+      run.resultListId,
+      items.length,
+      items.filter((i) => i.verdict === 'rule').length,
+      items.filter((i) => i.verdict === 'kept').length,
+      run.costUsd,
+      run.summary || null,
+      run.error || null,
+    );
+    for (const i of items) {
+      store.run(
+        'insert into triage_items (run_id, wallet, username, rank, verdict, reason, score, evidence) values (?, ?, ?, ?, ?, ?, ?, ?)',
+        lastId,
+        i.evidence.address,
+        i.evidence.username || null,
+        i.evidence.rank,
+        i.verdict,
+        i.reason || null,
+        i.score,
+        JSON.stringify(i.evidence),
+      );
+    }
+    return lastId;
+  });
+}
+
+// The latest run, compact enough to travel with every dashboard update.
+export function lastTriageRun(store: Store): { run: TriageRunRow; items: { wallet: string; username: string | null; rank: number | null; verdict: Verdict; reason: string | null; score: number | null; e: Pick<WalletEvidence, 'last24h' | 'created' | 'feed'> }[] } | null {
+  const run = store.get<TriageRunRow>('select * from triage_runs order by id desc limit 1');
+  if (!run) return null;
+  const rows = store.all<{ wallet: string; username: string | null; rank: number | null; verdict: Verdict; reason: string | null; score: number | null; evidence: string }>(
+    'select wallet, username, rank, verdict, reason, score, evidence from triage_items where run_id = ? order by id',
+    run.id,
+  );
+  return {
+    run,
+    items: rows.map((r) => {
+      const ev = JSON.parse(r.evidence) as WalletEvidence;
+      return { wallet: r.wallet, username: r.username, rank: r.rank, verdict: r.verdict, reason: r.reason, score: r.score, e: { last24h: ev.last24h, created: ev.created, feed: ev.feed } };
+    }),
+  };
+}
+
 export type Runner = (args: string[], stdin: string, cwd: string, timeoutMs: number) => Promise<string>;
 
 function claudeExecutable(): string {

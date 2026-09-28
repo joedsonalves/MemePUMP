@@ -150,6 +150,37 @@ export const MIGRATIONS: readonly string[] = [
   alter table signals add column creator text;
   alter table signals add column coin_created_at integer;
   `,
+  // 3 — every triage run, and every wallet it looked at with the verdict and
+  // the evidence behind it, so I can see why a wallet was kept or dropped.
+  `
+  create table triage_runs (
+    id integer primary key,
+    at integer not null,
+    model text,
+    effort text,
+    keep integer,
+    source_list_id integer,
+    result_list_id integer,
+    evaluated integer,
+    dropped integer,
+    kept integer,
+    cost_usd real,
+    summary text,
+    error text
+  );
+  create table triage_items (
+    id integer primary key,
+    run_id integer not null references triage_runs(id),
+    wallet text not null,
+    username text,
+    rank integer,
+    verdict text not null,
+    reason text,
+    score real,
+    evidence text
+  );
+  create index triage_items_run on triage_items (run_id);
+  `,
 ];
 
 export type Row = Record<string, unknown>;
