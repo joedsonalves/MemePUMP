@@ -1,0 +1,143 @@
+// The bot's own Chrome. I start it as a normal Chrome process with its own
+// profile and a debugging port, and the bot only attaches to it over CDP.
+// Launched this way it carries no automation flags, so Google lets me log
+// into pump.fun there, and the session lives in data/chrome-profile across
+// restarts. Chrome keeps running when the bot stops; the next start just
+// attaches again.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright-core';
+import { CDP_PORT, CHROME_PROFILE_DIR, FRONTEND_API, PUMP_ORIGIN } from '../config.ts';
+
+export function findChrome(configured: string): string | null {
+  const env = process.env;
+  const candidates = [
+    configured,
+    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    env.PROGRAMFILES ? path.join(env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    env['PROGRAMFILES(X86)'] ? path.join(env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+  ].filter((p): p is string => !!p);
+  return candidates.find((p) => fs.existsSync(p)) ?? null;
+}
+
+async function cdpAlive(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export type BrowserStatus = 'off' | 'starting' | 'connected' | 'error';
+
+export interface BrowserInfo {
+  status: BrowserStatus;
+  loggedIn: boolean | null;
+  address: string | null;
+  url: string;
+  lastError: string;
+}
+
+export class BotBrowser {
+  private browser: Browser | null = null;
+  private page: Page | null = null;
+  private starting: Promise<Page> | null = null;
+  info: BrowserInfo = { status: 'off', loggedIn: null, address: null, url: '', lastError: '' };
+
+  isConnected(): boolean {
+    return !!this.browser?.isConnected() && !!this.page && !this.page.isClosed();
+  }
+
+  // Returns the trade page, starting Chrome and attaching if needed. Two
+  // callers at once share the same start.
+  ensure(chromePath: string): Promise<Page> {
+    if (this.isConnected()) return Promise.resolve(this.page!);
+    if (!this.starting) {
+      this.starting = this.start(chromePath).finally(() => {
+        this.starting = null;
+      });
+    }
+    return this.starting;
+  }
+
+  private async start(chromePath: string): Promise<Page> {
+    this.info.status = 'starting';
+    try {
+      if (!(await cdpAlive(CDP_PORT))) {
+        const exe = findChrome(chromePath);
+        if (!exe) throw new Error('Não encontrei o Chrome. Informe o caminho nas configurações.');
+        fs.mkdirSync(CHROME_PROFILE_DIR, { recursive: true });
+        const child = spawn(
+          exe,
+          [
+            `--remote-debugging-port=${CDP_PORT}`,
+            `--user-data-dir=${CHROME_PROFILE_DIR}`,
+            '--no-first-run',
+            '--no-default-browser-check',
+            // The window may sit behind others all day; I do not want Chrome
+            // to slow the trade page down because it is not in front.
+            '--disable-background-timer-throttling',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-renderer-backgrounding',
+            `${PUMP_ORIGIN}/`,
+          ],
+          { detached: true, stdio: 'ignore' },
+        );
+        child.unref();
+        const deadline = Date.now() + 25_000;
+        while (!(await cdpAlive(CDP_PORT))) {
+          if (Date.now() > deadline) throw new Error(`O Chrome não abriu a porta ${CDP_PORT} a tempo`);
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 20_000 });
+      browser.on('disconnected', () => {
+        this.browser = null;
+        this.page = null;
+        this.info.status = 'off';
+      });
+      const context = browser.contexts()[0] ?? (await browser.newContext());
+      let page = context.pages().find((p) => p.url().startsWith(PUMP_ORIGIN));
+      if (!page) {
+        page = context.pages().find((p) => p.url() === 'about:blank' || p.url().startsWith('chrome://newtab')) ?? (await context.newPage());
+        await page.goto(`${PUMP_ORIGIN}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      }
+      this.browser = browser;
+      this.page = page;
+      this.info.status = 'connected';
+      this.info.lastError = '';
+      await this.refreshLogin().catch(() => {});
+      return page;
+    } catch (e) {
+      this.info.status = 'error';
+      this.info.lastError = (e as Error).message;
+      throw e;
+    }
+  }
+
+  // Who is logged in, asked the way the site asks: with the page's own cookies.
+  async refreshLogin(): Promise<BrowserInfo> {
+    const page = this.page;
+    if (!page || page.isClosed()) return this.info;
+    this.info.url = page.url();
+    const who = await page.evaluate(async (api) => {
+      try {
+        const r = await fetch(`${api}/auth/my-profile`, { credentials: 'include' });
+        if (!r.ok) return null;
+        const j = (await r.json()) as { address?: string };
+        return typeof j.address === 'string' ? j.address : null;
+      } catch {
+        return null;
+      }
+    }, FRONTEND_API);
+    this.info.loggedIn = !!who;
+    this.info.address = who;
+    return this.info;
+  }
+
+  currentPage(): Page | null {
+    return this.isConnected() ? this.page : null;
+  }
+}
