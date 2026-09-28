@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: readonly string[] = [
   // 1 — the floor.
   `
   create table settings (
@@ -143,6 +143,12 @@ const MIGRATIONS: string[] = [
     data text
   );
   create index events_at on events (at);
+  `,
+  // 2 — who created the coin and when, on every signal, so "how young is too
+  // young" and "is the target its creator" can be measured later.
+  `
+  alter table signals add column creator text;
+  alter table signals add column coin_created_at integer;
   `,
 ];
 

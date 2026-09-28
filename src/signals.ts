@@ -63,6 +63,8 @@ export interface SignalRow {
   decision: 'copy' | 'skip';
   reason: string | null;
   position_id: number | null;
+  creator: string | null;
+  coin_created_at: number | null;
 }
 
 // The same trade can reach me twice (a reconnect replays nothing, but two
@@ -70,8 +72,8 @@ export interface SignalRow {
 // no-op, and null tells the caller not to act on it again.
 export function recordSignal(store: Store, trade: Trade, target: Pick<TargetRow, 'id' | 'sol_address'>, d: Decision, now: number): SignalRow | null {
   const r = store.run(
-    `insert or ignore into signals (received_at, trade_at, chain, target_id, target_sol, trader, mint, symbol, name, amount_usd, price_usd, market_cap_usd, fee_rate, program, tx, decision, reason)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `insert or ignore into signals (received_at, trade_at, chain, target_id, target_sol, trader, mint, symbol, name, amount_usd, price_usd, market_cap_usd, fee_rate, program, tx, decision, reason, creator, coin_created_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     now,
     trade.at,
     trade.chain,
@@ -89,6 +91,8 @@ export function recordSignal(store: Store, trade: Trade, target: Pick<TargetRow,
     trade.tx,
     d.copy ? 'copy' : 'skip',
     d.copy ? null : d.reason,
+    trade.creator || null,
+    trade.coinCreatedAt || null,
   );
   if (r.changes === 0) return null;
   return store.get<SignalRow>('select * from signals where id = ?', r.lastId) ?? null;
