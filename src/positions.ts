@@ -133,6 +133,9 @@ export interface Fill {
   entry_price_usd: number;
   fee_rate: number;
   latency?: Record<string, number>;
+  // The market's price at the fill, without my simulated impact: where the
+  // trailing's peak starts.
+  market_price_usd?: number;
 }
 
 export class Positions {
@@ -174,9 +177,9 @@ export class Positions {
       f.tokens,
       f.entry_price_usd,
       f.fee_rate,
-      f.entry_price_usd,
+      f.market_price_usd ?? f.entry_price_usd,
       at,
-      f.entry_price_usd,
+      f.market_price_usd ?? f.entry_price_usd,
       f.latency ? JSON.stringify(f.latency) : null,
       id,
     );
@@ -206,8 +209,15 @@ export class Positions {
     return this.get(id)!;
   }
 
-  updatePrice(id: number, priceUsd: number, at: number): void {
-    this.store.run('update positions set last_price_usd = ?, last_price_at = ?, peak_price_usd = max(coalesce(peak_price_usd, 0), ?) where id = ?', priceUsd, at, priceUsd, id);
+  updatePrice(id: number, priceUsd: number, at: number, peakPriceUsd: number = priceUsd): void {
+    this.store.run(
+      'update positions set last_price_usd = ?, last_price_at = ?, peak_price_usd = max(coalesce(peak_price_usd, 0), ?, ?) where id = ?',
+      priceUsd,
+      at,
+      priceUsd,
+      peakPriceUsd,
+      id,
+    );
   }
 
   setLatency(id: number, latency: Record<string, number>): void {

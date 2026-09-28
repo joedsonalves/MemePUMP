@@ -16,7 +16,7 @@ import { feeRate, type Trade } from './feed/trade.ts';
 import type { Logger } from './log.ts';
 import type { Market } from './market.ts';
 import type { Executor } from './executor.ts';
-import { EXIT_LABELS, evaluateExit, pnlPct, valueUsd, type ExitReason, type PositionRow, type Positions } from './positions.ts';
+import { EXIT_LABELS, evaluateExit, pnlPct, trailState, valueUsd, type ExitReason, type PositionRow, type Positions } from './positions.ts';
 import type { PumpApi } from './pumpapi.ts';
 import type { Settings } from './settings.ts';
 import { decide, entriesToday, markSignal, recordSignal, type SignalRow } from './signals.ts';
@@ -55,6 +55,9 @@ export class Engine extends EventEmitter {
   private idx: TargetIndex = { sol: new Map(), evm: new Map() };
   private open: PositionRow | null = null;
   private livePrice: { priceUsd: number; at: number } | null = null;
+  // The highest price since the fill, updated on every trade, not only when
+  // the price is written to the database: the trailing follows this.
+  private peakPrice: number | null = null;
   private pricePersistedAt = 0;
   private sellRetryAt = 0;
   private sellAfterFill = false;
@@ -122,6 +125,7 @@ export class Engine extends EventEmitter {
     if (this.open) {
       this.d.market.watch(this.open.mint);
       if (this.open.last_price_usd) this.livePrice = { priceUsd: this.open.last_price_usd, at: this.open.last_price_at ?? 0 };
+      this.peakPrice = this.open.peak_price_usd ?? this.open.last_price_usd ?? null;
     }
   }
 
@@ -223,6 +227,7 @@ export class Engine extends EventEmitter {
     const pos = this.d.positions.create({ signal_id: sig.id, mode: s.MODE, chain: t.chain, mint: t.mint, symbol: t.symbol, name: t.name, target_sol: target.sol_address, day, opened_at: startedAt });
     this.open = pos;
     this.livePrice = { priceUsd: t.priceUsd, at: t.at };
+    this.peakPrice = null;
     this.emit('position', pos);
     const latency: Record<string, number> = { block_to_signal: Math.max(0, sig.received_at - t.at) };
     const fail = (reason: string, extra: Record<string, number> = {}) => {
@@ -231,6 +236,7 @@ export class Engine extends EventEmitter {
       this.d.market.unwatch(t.mint);
       this.open = null;
       this.livePrice = null;
+      this.peakPrice = null;
       this.sellAfterFill = false;
       this.d.log.warn(`Não entrei em ${t.symbol || t.mint.slice(0, 6)}: ${reason}`, 'entry_failed');
       this.emit('position', this.d.positions.get(pos.id));
@@ -259,10 +265,12 @@ export class Engine extends EventEmitter {
       // look older than it, and the take profit never saw a new price.
       const lastTick = this.d.market.lastTick(t.mint);
       const blockAt = lastTick?.at ?? t.at;
-      this.open = this.d.positions.fill(pos.id, { cost_usd: r.costUsd, tokens: r.tokens, entry_price_usd: r.priceUsd, fee_rate: feeRate(t), latency: all }, blockAt);
+      const marketPrice = lastTick?.priceUsd ?? r.priceUsd;
+      this.open = this.d.positions.fill(pos.id, { cost_usd: r.costUsd, tokens: r.tokens, entry_price_usd: r.priceUsd, fee_rate: feeRate(t), latency: all, market_price_usd: marketPrice }, blockAt);
       this.d.positions.recordTrade({ position_id: pos.id, side: 'buy', mode: pos.mode, at: this.now(), usd: r.costUsd, tokens: r.tokens, price_usd: r.priceUsd, fee_usd: r.feeUsd, tx: r.tx, source: r.source });
       markSignal(this.d.store, sig.id, 'copy', null, pos.id);
-      this.livePrice = { priceUsd: lastTick?.priceUsd ?? r.priceUsd, at: blockAt };
+      this.livePrice = { priceUsd: marketPrice, at: blockAt };
+      this.peakPrice = marketPrice;
       this.d.log.info(`Comprei ${t.symbol || t.mint.slice(0, 6)} (${pos.mode === 'paper' ? 'papel' : 'real'}): ${fmtUsd(r.costUsd)} a ${r.priceUsd.toPrecision(4)} — ${r.note}; sinal→compra ${all.signal_to_fill} ms`, 'entry', all);
       this.emit('position', this.open);
       if (this.sellAfterFill) {
@@ -280,13 +288,15 @@ export class Engine extends EventEmitter {
     const p = this.open;
     if (!p || p.mint !== t.mint || !(t.priceUsd > 0)) return;
     if (!this.livePrice || t.at >= this.livePrice.at) this.livePrice = { priceUsd: t.priceUsd, at: t.at };
+    // The peak only starts at the fill; a trade seen while buying is not mine to follow.
+    if (p.status === 'open' || p.status === 'closing') this.peakPrice = Math.max(this.peakPrice ?? t.priceUsd, t.priceUsd);
     const now = this.now();
     if (now - this.lastPriceEmit > 250) {
       this.lastPriceEmit = now;
       this.emit('price', this.positionView());
     }
     if (p.status !== 'open' || now < this.sellRetryAt) return;
-    const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all());
+    const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all(), this.peakPrice ?? this.livePrice.priceUsd);
     if (call) {
       this.d.log.info(`${EXIT_LABELS[call.reason]} em ${p.symbol ?? p.mint.slice(0, 6)}: ${call.pnlPct.toFixed(2)}%`, 'exit');
       void this.exit(p, call.reason);
@@ -313,7 +323,7 @@ export class Engine extends EventEmitter {
     this.open = this.d.positions.get(p.id) ?? null;
     this.emit('position', this.open);
     try {
-      if (this.livePrice) this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at);
+      if (this.livePrice) this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at, this.peakPrice ?? this.livePrice.priceUsd);
       const r = await this.d.executor.sell(this.d.positions.get(p.id)!);
       if (!r.ok) {
         this.d.positions.reopen(p.id, `venda falhou: ${r.reason}`);
@@ -329,6 +339,7 @@ export class Engine extends EventEmitter {
       this.d.market.unwatch(p.mint);
       this.open = null;
       this.livePrice = null;
+      this.peakPrice = null;
       const pnl = closed.pnl_usd ?? 0;
       this.d.log.info(`Vendi ${p.symbol ?? p.mint.slice(0, 6)} (${EXIT_LABELS[reason]}): ${fmtUsd(r.proceedsUsd)}, resultado ${pnl >= 0 ? '+' : ''}${fmtUsd(pnl)} — ${r.note}`, 'close', { reason, ...r.latency });
       this.emit('position', closed);
@@ -364,6 +375,7 @@ export class Engine extends EventEmitter {
       this.d.market.unwatch(p.mint);
       this.open = null;
       this.livePrice = null;
+      this.peakPrice = null;
       this.d.log.info(`Vi uma venda minha de ${p.symbol ?? ''} feita fora do painel; fechei a posição`, 'reconcile');
       this.emit('position', closed);
       return;
@@ -378,12 +390,12 @@ export class Engine extends EventEmitter {
     const p = this.open;
     // The time stop needs no trade to fire.
     if (p && p.status === 'open' && this.livePrice && now >= this.sellRetryAt) {
-      const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all());
+      const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all(), this.peakPrice ?? this.livePrice.priceUsd);
       if (call?.reason === 'time') void this.exit(p, 'time');
     }
     if (p && this.livePrice && now - this.pricePersistedAt > 2000) {
       this.pricePersistedAt = now;
-      this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at);
+      this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at, this.peakPrice ?? this.livePrice.priceUsd);
     }
     if (!p) this.checkSweep();
     await this.syncWallets();
@@ -529,17 +541,34 @@ export class Engine extends EventEmitter {
     };
   }
 
-  positionView(): (PositionRow & { price_now: number | null; value_now: number | null; pnl_pct_now: number | null; tp_price: number | null }) | null {
+  positionView():
+    | (PositionRow & {
+        price_now: number | null;
+        value_now: number | null;
+        pnl_pct_now: number | null;
+        tp_price: number | null;
+        exit_mode: 'tp' | 'trailing';
+        stop_value: number | null;
+        trail: { armed: boolean; arm_value: number; peak_value: number; stop_value: number } | null;
+      })
+    | null {
     const p = this.open;
     if (!p) return null;
+    const s = this.d.settings.all();
     const price = this.livePrice?.priceUsd ?? p.last_price_usd;
-    const tp = this.d.settings.get('TAKE_PROFIT_PCT');
+    const tp = s.TAKE_PROFIT_PCT;
+    const ready = !!price && !!p.tokens && !!p.cost_usd;
+    const t = ready && s.EXIT_MODE === 'trailing' ? trailState(p, price!, this.peakPrice ?? price!, s) : null;
     return {
       ...p,
       price_now: price ?? null,
-      value_now: price && p.tokens ? valueUsd(p, price) : null,
-      pnl_pct_now: price && p.tokens ? pnlPct(p, price) : null,
+      value_now: ready ? valueUsd(p, price!) : null,
+      pnl_pct_now: ready ? pnlPct(p, price!) : null,
       tp_price: tp > 0 && p.cost_usd && p.tokens ? (p.cost_usd * (1 + tp / 100)) / p.tokens : null,
+      exit_mode: s.EXIT_MODE,
+      // The value at which the stop loss sells, so the card can show it.
+      stop_value: s.STOP_LOSS_PCT > 0 && p.cost_usd ? p.cost_usd * (1 - s.STOP_LOSS_PCT / 100) : null,
+      trail: t ? { armed: t.armed, arm_value: t.armValueUsd, peak_value: t.peakValueUsd, stop_value: t.stopValueUsd } : null,
     };
   }
 }
