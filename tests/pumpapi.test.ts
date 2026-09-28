@@ -68,6 +68,23 @@ test('the EVM address is the first 0x wallet in the multi-chain breakdown, lower
   assert.equal(await api.getEvmAddress('BvApEL9H3nnn2mezyUQQsSxvnwwBpkVFF3Yh61MZSruZ'), '0x7324abcdef0123456789abcdef0123456789abcd');
 });
 
+test('closed positions are paged newest first and cut at the start of the window', async () => {
+  const since = Date.UTC(2026, 8, 27, 11);
+  const pos = (h: number) => ({ coinMint: `M${h}`, chainId: 1399811149, isExited: true, amountBoughtUsd: 100, realizedPnlUsd: 5, pnlUsd: 5, pnlPercentage: 5, hasTransfers: false, updatedAt: new Date(Date.UTC(2026, 8, 28, 0) - h * 3600_000).toISOString() });
+  const pages = [Array.from({ length: 100 }, (_, i) => pos(i * 0.1)), Array.from({ length: 100 }, (_, i) => pos(10 + i * 0.1))];
+  const urls: string[] = [];
+  const api = new PumpApi({ fetchImpl: async (u) => { urls.push(u); const page = Number(new URL(u).searchParams.get('page')); return json({ positions: pages[page] ?? [] }); }, minIntervalMs: 0 });
+  const got = await api.getClosedSince('BvApEL9H3nnn2mezyUQQsSxvnwwBpkVFF3Yh61MZSruZ', since);
+  assert.equal(urls.length, 2, 'the second page was needed, a third was not');
+  assert.ok(got.every((p) => Date.parse(p.updatedAt) >= since));
+  assert.equal(got.length, 100 + 31, 'everything from midnight back to 11:00 the day before');
+});
+
+test('the created-coins count is the total, not the page', async () => {
+  const api = new PumpApi({ fetchImpl: async () => json({ limit: 1, offset: 0, count: 12482, coins: [{ created_timestamp: 1790160877000 }] }), minIntervalMs: 0 });
+  assert.deepEqual(await api.getCreatedCoins('GeUnv1jmtviRbR7Gu1JnXSGkUMUgFVBHuEVQVpTaUX1W'), { count: 12482, newestAt: 1790160877000 });
+});
+
 // The rows of midtermdevv on 2026-09-27, trimmed: a gift of scoobert and a real zipcoin buy.
 const T = 1790545686;
 const ROWS: ActivityRow[] = [

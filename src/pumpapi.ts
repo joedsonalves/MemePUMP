@@ -41,6 +41,27 @@ export interface ActivityRow {
 
 export type ProfileVerdict = 'buy' | 'receive' | 'none';
 
+// One coin in a wallet's portfolio, as pump.fun's own P&L engine sees it.
+// Unlike the activity tab, this reads the V2 instructions right (checked on
+// 2026-09-28 against the chain), so it is what the triage trusts.
+export interface PortfolioPosition {
+  coinMint: string;
+  chainId: number;
+  isExited: boolean;
+  amountBoughtUsd: number;
+  realizedPnlUsd: number;
+  pnlUsd: number;
+  pnlPercentage: number;
+  hasTransfers: boolean;
+  updatedAt: string;
+  coin?: { name?: string; symbol?: string; protocol?: string };
+}
+
+export interface CreatedCoins {
+  count: number;
+  newestAt: number | null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -73,7 +94,9 @@ export class PumpApi {
 
   constructor(opts: ApiOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.minIntervalMs = opts.minIntervalMs ?? 800;
+    // frontend-api-v3 allows 60 requests a minute; a triage of a hundred
+    // wallets makes a few hundred, so the whole queue stays just under that.
+    this.minIntervalMs = opts.minIntervalMs ?? 1050;
     this.maxRetryAfterMs = opts.maxRetryAfterMs ?? 180_000;
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -132,6 +155,31 @@ export class PumpApi {
   async getActivity(solAddress: string): Promise<ActivityRow[]> {
     const j = await this.request<{ transactions?: ActivityRow[] }>(`${PROFILE_API}/transactions/${solAddress}?dustFilter=true&includeEvm=true`);
     return Array.isArray(j.transactions) ? j.transactions : [];
+  }
+
+  // Closed positions, newest first, until they are older than `sinceMs`.
+  async getClosedSince(wallet: string, sinceMs: number, maxPages = 5): Promise<PortfolioPosition[]> {
+    const out: PortfolioPosition[] = [];
+    for (let page = 0; page < maxPages; page++) {
+      const j = await this.request<{ positions?: PortfolioPosition[] }>(
+        `${FRONTEND_API}/user-portfolio/${wallet}?filter=closed&page=${page}&pageSize=100&sortBy=RECENCY`,
+      );
+      const ps = Array.isArray(j.positions) ? j.positions : [];
+      out.push(...ps);
+      const oldest = ps.length ? Date.parse(ps[ps.length - 1]!.updatedAt) : 0;
+      if (ps.length < 100 || oldest < sinceMs) break;
+    }
+    return out.filter((p) => Date.parse(p.updatedAt) >= sinceMs);
+  }
+
+  // How many coins a wallet created, and when the newest one was born. A
+  // launcher shows up here — Gladey had created 12,482 on 2026-09-28.
+  async getCreatedCoins(wallet: string): Promise<CreatedCoins> {
+    const j = await this.request<{ count?: number; coins?: { created_timestamp?: number }[] }>(
+      `${FRONTEND_API}/coins-v2/user-created-coins/${wallet}?limit=1&offset=0`,
+    );
+    const newest = j.coins?.[0]?.created_timestamp;
+    return { count: Number(j.count) || 0, newestAt: typeof newest === 'number' ? newest : null };
   }
 
   // The optional second opinion on a signal: did the target's own activity
