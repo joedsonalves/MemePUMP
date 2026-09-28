@@ -66,6 +66,16 @@ test('the chain and coin filters', () => {
   assert.deepEqual(decide(buy({ program: 'pump_amm' }), ctx({}, { ALLOWED_PROGRAMS: 'pump' })), { copy: true });
 });
 
+test('a creator buying its own coin is skipped — Gladey\'s launches — and the switch turns that off', () => {
+  const launch = buy({ creator: 'BvApEL9H3nnn2mezyUQQsSxvnwwBpkVFF3Yh61MZSruZ', amountUsd: 361.32 });
+  assert.equal(decide(launch, ctx()).reason, 'alvo é o criador da moeda (compra do dev)');
+  assert.deepEqual(decide(launch, ctx({}, { SKIP_CREATOR_BUYS: false })), { copy: true });
+  assert.deepEqual(decide(buy({ creator: '3ARGYCEy3Jab4yjKo4skeH8JSfKDU95hAStLWMMeF3fc' }), ctx()), { copy: true }, 'someone else\'s coin is fine');
+  assert.deepEqual(decide(buy({ creator: '' }), ctx()), { copy: true }, 'an unknown creator is not a reason to skip');
+  const evmLaunch = buy({ chain: 'eip155:1', trader: '0xabc0000000000000000000000000000000000001', creator: '0xabc0000000000000000000000000000000000001' });
+  assert.match(decide(evmLaunch, ctx()).reason ?? '', /criador/);
+});
+
 test('the first gate that fails is the reason shown', () => {
   const d = decide(buy({ amountUsd: 10 }), ctx({ target: { paused: 1 }, inPosition: true, enginePaused: true }));
   assert.equal(d.reason, 'alvo pausado');

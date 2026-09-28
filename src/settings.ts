@@ -11,6 +11,7 @@ export interface SettingsValues {
   STOP_LOSS_PCT: number;
   MAX_HOLD_MIN: number;
   EXIT_ON_TARGET_SELL: boolean;
+  SKIP_CREATOR_BUYS: boolean;
   MAX_SIGNAL_AGE_SEC: number;
   ENTRIES_PER_COIN_PER_DAY: number;
   ALLOWED_CHAINS: 'all' | 'solana';
@@ -49,6 +50,7 @@ export const DEFAULTS: SettingsValues = {
   STOP_LOSS_PCT: 0,
   MAX_HOLD_MIN: 0,
   EXIT_ON_TARGET_SELL: false,
+  SKIP_CREATOR_BUYS: true,
   MAX_SIGNAL_AGE_SEC: 30,
   ENTRIES_PER_COIN_PER_DAY: 1,
   ALLOWED_CHAINS: 'all',
@@ -118,6 +120,7 @@ export const FIELDS: FieldDef[] = [
   { key: 'STOP_LOSS_PCT', group: 'estrategia', type: 'number', min: 0, max: 100, step: 0.5, zeroOff: true, label: 'Stop loss (%)', help: 'Vendo 100% se o valor cair esta porcentagem abaixo do custo. 0 = desligado.' },
   { key: 'MAX_HOLD_MIN', group: 'estrategia', type: 'number', min: 0, max: 100_000, step: 1, zeroOff: true, label: 'Tempo máximo na posição (min)', help: 'Vendo 100% depois deste tempo. 0 = desligado.' },
   { key: 'EXIT_ON_TARGET_SELL', group: 'estrategia', type: 'boolean', label: 'Sair quando o alvo vender', help: 'Se o alvo que eu copiei vender a mesma moeda, vendo 100% também.' },
+  { key: 'SKIP_CREATOR_BUYS', group: 'estrategia', type: 'boolean', label: 'Ignorar compra do criador da moeda', help: 'Não copio quando o alvo é quem criou a moeda: é a compra do dev no lançamento, e ele costuma vender em segundos em cima de quem copia.' },
   { key: 'MAX_SIGNAL_AGE_SEC', group: 'estrategia', type: 'number', min: 0, max: 3600, step: 1, zeroOff: true, label: 'Idade máxima do sinal (s)', help: 'Não entro em compra do alvo mais velha que isto. 0 = sem limite.' },
   { key: 'ENTRIES_PER_COIN_PER_DAY', group: 'estrategia', type: 'number', min: 0, max: 100, step: 1, zeroOff: true, label: 'Entradas por moeda por dia', help: 'Scalper: 1 entrada por moeda no dia (dia de São Paulo). 0 = sem limite.' },
   { key: 'ALLOWED_CHAINS', group: 'estrategia', type: 'enum', label: 'Redes', help: 'O pump.fun troca entre redes; posso seguir só Solana.', options: [{ value: 'all', label: 'Todas' }, { value: 'solana', label: 'Só Solana' }] },
