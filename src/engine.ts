@@ -460,8 +460,10 @@ export class Engine extends EventEmitter {
 
   // ── commands from the dashboard ──────────────────────────────────────
 
-  async track(size: number, period: string, sort: string): Promise<{ count: number }> {
-    const board = await this.d.api.getBoard(period, sort, size);
+  async track(size: number, period: string, sort: string): Promise<{ count: number; capped: boolean }> {
+    // pump.fun's board ends at 100; asking for 120 gets 100, and I say so.
+    const capped = size > 100;
+    const board = await this.d.api.getBoard(period, sort, Math.min(100, size));
     if (!board.length) throw new Error('O ranking veio vazio');
     const list = this.d.targets.pin(board, { source: 'board', period, sort, note: `top ${board.length} ${period}/${sort}` });
     this.refreshIndex();
@@ -469,7 +471,7 @@ export class Engine extends EventEmitter {
     this.emit('targets');
     this.lastEvmRound = 0;
     if (this.d.settings.get('TRIAGE_ENABLED')) void this.runTriage();
-    return { count: board.length };
+    return { count: board.length, capped };
   }
 
   // Two stages: rules drop the launchers, then Claude reads the rest. Every

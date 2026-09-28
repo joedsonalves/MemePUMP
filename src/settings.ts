@@ -152,12 +152,12 @@ export const FIELDS: FieldDef[] = [
   { key: 'FEED_MODE', group: 'feed', type: 'enum', label: 'Feed Solana', help: 'Completo: ~1 MB/s, vê tudo. Leve: 5x menos banda, mas perde ~16% das negociações.', options: [{ value: 'processed', label: 'Completo' }, { value: 'lite', label: 'Leve (perde negociações)' }] },
   { key: 'EVM_FEED_ENABLED', group: 'feed', type: 'boolean', label: 'Feed EVM', help: 'Vejo também as compras dos alvos em Ethereum, Base, BSC, Robinhood e as outras redes EVM do pump.fun.' },
 
-  { key: 'TRACK_SIZE', group: 'alvos', type: 'number', min: 1, max: 100, step: 1, label: 'Top N', help: 'Quantas carteiras do ranking eu fixo ao rastrear (até 100).' },
+  { key: 'TRACK_SIZE', group: 'alvos', type: 'number', min: 1, max: 100, step: 1, label: 'Top N', help: 'Quantas carteiras do ranking eu fixo ao rastrear. O ranking do pump.fun devolve no máximo 100.' },
   { key: 'TRACK_PERIOD', group: 'alvos', type: 'enum', label: 'Período do ranking', help: 'O mesmo seletor do site.', options: [{ value: 'daily', label: '1D' }, { value: 'weekly', label: '1W' }, { value: 'monthly', label: '1M' }] },
   { key: 'TRACK_SORT', group: 'alvos', type: 'enum', label: 'Ordenação', help: 'Combinado é o "Lucro" do site; realizado ignora posições ainda abertas.', options: [{ value: 'combined', label: 'Combinado' }, { value: 'realized', label: 'Realizado' }, { value: 'unrealized', label: 'Não realizado' }] },
 
-  { key: 'TRIAGE_ENABLED', group: 'triagem', type: 'boolean', label: 'Triagem ligada', help: 'Depois de rastrear, o Claude Code desta máquina escolhe os mais promissores.' },
-  { key: 'TRIAGE_KEEP', group: 'triagem', type: 'number', min: 1, max: 100, step: 1, label: 'Quantos manter', help: 'Quantas carteiras a triagem mantém.' },
+  { key: 'TRIAGE_ENABLED', group: 'triagem', type: 'boolean', label: 'Triagem ligada', help: 'Ligada, a triagem roda sozinha logo depois de cada "Rastrear e fixar", sem pedir confirmação. Desligada, só roda quando eu clico em "Rodar triagem agora".' },
+  { key: 'TRIAGE_KEEP', group: 'triagem', type: 'number', min: 1, max: 100, step: 1, label: 'Quantos manter', help: 'O máximo que a triagem mantém — um teto, não uma cota. Se só 7 valerem a pena, ficam 7; se nenhuma valer, a lista atual não muda.' },
   { key: 'TRIAGE_MAX_CREATED_COINS', group: 'triagem', type: 'number', min: 0, max: 100_000, step: 1, zeroOff: true, label: 'Descartar quem criou ao menos N moedas', help: 'Regra antes do agente: carteira que lança moedas sai da lista, por melhor que pareça. O Gladey tinha criado 12.482. 0 = regra desligada.' },
   { key: 'TRIAGE_MODEL', group: 'triagem', type: 'string', label: 'Modelo', help: 'Qualquer modelo aceito pelo claude --model.', suggestions: [
     { value: 'claude-opus-5-5', label: 'Opus 5.5' },

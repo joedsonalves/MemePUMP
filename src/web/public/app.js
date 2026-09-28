@@ -639,7 +639,7 @@ const ACTIONS = {
   track: () =>
     act(
       () => post('/api/track', { size: Number($('#trk-size')?.value || S.settings.values.TRACK_SIZE), period: $('#trk-period')?.value, sort: $('#trk-sort')?.value }),
-      (r) => `Top ${r.count} fixado`,
+      (r) => (r.capped ? `O ranking do pump.fun vai até 100: fixei o top ${r.count}` : `Top ${r.count} fixado`) + (S.settings.values.TRIAGE_ENABLED ? ' — triagem iniciada' : ''),
     ),
   sell: () => act(() => post('/api/sell'), (r) => r.message),
   sweep: async () => {
