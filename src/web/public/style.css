@@ -48,6 +48,10 @@
 
 * { box-sizing: border-box; }
 
+/* A display rule on a class beats the browser's own [hidden] rule, which is
+   how an empty banner showed up as a thin yellow bar. Hidden means hidden. */
+[hidden] { display: none !important; }
+
 html, body { margin: 0; }
 
 body {
