@@ -17,6 +17,7 @@ import { FIELDS, GROUPS, SettingsError, type Settings } from '../settings.ts';
 import { recentSignals } from '../signals.ts';
 import type { Store } from '../store.ts';
 import type { Targets } from '../targets.ts';
+import { lastTriageRun } from '../triage.ts';
 
 export interface ServerDeps {
   engine: Engine;
@@ -69,7 +70,7 @@ export function snapshot(d: ServerDeps) {
     feed: d.engine.feedStats(),
     browser: d.browser.info,
     health: d.engine.health,
-    triage: d.engine.triage,
+    triage: { ...d.engine.triage, run: lastTriageRun(d.store) },
     logs: d.log.recent().slice(-80),
   };
 }
