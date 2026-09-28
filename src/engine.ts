@@ -1,0 +1,545 @@
+// The engine: the feed comes in, a target's buy passes the gates or is
+// skipped with its reason, the executor enters, every trade of the coin
+// prices the position, and an exit rule or my own button takes it out.
+// Then the bank checks the ceiling and the day, and it all starts again.
+import { EventEmitter } from 'node:events';
+import { dayKey } from './clock.ts';
+import { TRIAGE_DIR } from './config.ts';
+import type { Bank } from './bank.ts';
+import type { BotBrowser } from './browser/chrome.ts';
+import { healthCheck, topbarBalanceUsd, type Check } from './browser/tradepanel.ts';
+import { EVM_SUBJECT, parseEvmTrade, peekEvmTraders, tokenFromSubject } from './feed/evm.ts';
+import { FeedConnection, type FeedStats } from './feed/nats.ts';
+import type { NatsConfigSource } from './feed/pumpfun-page.ts';
+import { mintFromSubject, parseSolanaTrade, peekSolanaTrader, SOLANA_LITE_SUBJECT, SOLANA_PROCESSED_SUBJECT } from './feed/solana.ts';
+import { feeRate, type Trade } from './feed/trade.ts';
+import type { Logger } from './log.ts';
+import type { Market } from './market.ts';
+import type { Executor } from './executor.ts';
+import { EXIT_LABELS, evaluateExit, pnlPct, valueUsd, type ExitReason, type PositionRow, type Positions } from './positions.ts';
+import type { PumpApi } from './pumpapi.ts';
+import type { Settings } from './settings.ts';
+import { decide, entriesToday, markSignal, recordSignal, type SignalRow } from './signals.ts';
+import type { Store } from './store.ts';
+import { resolveEvmAddresses, type TargetIndex, type TargetRow, type Targets } from './targets.ts';
+import { gatherEvidence, runTriage, type TriageResult } from './triage.ts';
+
+export interface EngineDeps {
+  store: Store;
+  settings: Settings;
+  targets: Targets;
+  positions: Positions;
+  bank: Bank;
+  api: PumpApi;
+  market: Market;
+  executor: Executor;
+  browser: BotBrowser;
+  configs: NatsConfigSource;
+  log: Logger;
+  now?: () => number;
+}
+
+export interface TriageState {
+  running: boolean;
+  step: string;
+  last: (TriageResult & { at: number }) | null;
+  error: string;
+}
+
+const fmtUsd = (n: number) => `US$ ${n.toFixed(2)}`;
+
+export class Engine extends EventEmitter {
+  private readonly d: EngineDeps;
+  private readonly now: () => number;
+  paused = false;
+  private idx: TargetIndex = { sol: new Map(), evm: new Map() };
+  private open: PositionRow | null = null;
+  private livePrice: { priceUsd: number; at: number } | null = null;
+  private pricePersistedAt = 0;
+  private sellRetryAt = 0;
+  private sellAfterFill = false;
+  private solFeed: FeedConnection | null = null;
+  private evmFeed: FeedConnection | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private lastSeenMint = '';
+  private resolvingEvm = false;
+  private lastEvmRound = 0;
+  private lastBalanceAt = 0;
+  private lastPriceEmit = 0;
+  private myEvmResolved = false;
+  health: { at: number; checks: Check[] } | null = null;
+  triage: TriageState = { running: false, step: '', last: null, error: '' };
+  counters = { solMsgs: 0, evmMsgs: 0, parsed: 0, unparsed: 0, targetTrades: 0 };
+
+  constructor(deps: EngineDeps) {
+    super();
+    this.d = deps;
+    this.now = deps.now ?? Date.now;
+    this.refreshIndex();
+    this.restore();
+  }
+
+  // ── lifecycle ────────────────────────────────────────────────────────
+
+  start(): void {
+    const log = (level: 'info' | 'warn' | 'error', m: string) => this.d.log.write(level, m);
+    const s = this.d.settings;
+    this.solFeed = new FeedConnection('feed solana', 'UNIFIED', s.get('FEED_MODE') === 'lite' ? SOLANA_LITE_SUBJECT : SOLANA_PROCESSED_SUBJECT, this.d.configs, (subj, raw) => this.ingestSolana(subj, raw), log);
+    this.evmFeed = new FeedConnection('feed evm', 'MULTICHAIN', EVM_SUBJECT, this.d.configs, (subj, raw) => this.ingestEvm(subj, raw), log);
+    this.solFeed.start();
+    if (s.get('EVM_FEED_ENABLED')) this.evmFeed.start();
+    s.onChange((c) => {
+      if (c.FEED_MODE) this.solFeed?.setSubject(c.FEED_MODE === 'lite' ? SOLANA_LITE_SUBJECT : SOLANA_PROCESSED_SUBJECT);
+      if (c.EVM_FEED_ENABLED === true) this.evmFeed?.start();
+      if (c.EVM_FEED_ENABLED === false) void this.evmFeed?.stop();
+      if (c.MY_WALLET_SOL !== undefined) this.myEvmResolved = false;
+      this.emit('state');
+    });
+    this.timer = setInterval(() => void this.tick().catch((e) => this.d.log.error(`tick: ${(e as Error).message}`)), 1000);
+    this.d.log.info(`MemePUMP em modo ${s.get('MODE') === 'live' ? 'REAL' : 'PAPEL'}; ${this.idx.sol.size} alvos; banca ${fmtUsd(this.d.bank.state().balance_usd)}`, 'start');
+  }
+
+  async stop(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    await Promise.all([this.solFeed?.stop(), this.evmFeed?.stop()]);
+  }
+
+  // A restart finds the position as it was. One that was mid-buy or mid-sell
+  // cannot be trusted blindly, so I say so on the dashboard.
+  private restore(): void {
+    const p = this.d.positions.current();
+    if (!p) return;
+    if (p.status === 'opening') {
+      this.d.positions.fail(p.id, 'compra interrompida por um reinício — confira no pump.fun se entrou');
+      this.d.log.warn(`Posição ${p.symbol ?? p.mint} estava abrindo no reinício; marquei como falha. Confira no pump.fun.`, 'restore');
+      return;
+    }
+    if (p.status === 'closing') {
+      this.d.store.run("update positions set status = 'open', error = ? where id = ?", 'venda interrompida por um reinício — confira no pump.fun', p.id);
+      this.d.log.warn(`Posição ${p.symbol ?? p.mint} estava vendendo no reinício; voltou para aberta. Confira no pump.fun.`, 'restore');
+    }
+    this.open = this.d.positions.get(p.id) ?? null;
+    if (this.open) {
+      this.d.market.watch(this.open.mint);
+      if (this.open.last_price_usd) this.livePrice = { priceUsd: this.open.last_price_usd, at: this.open.last_price_at ?? 0 };
+    }
+  }
+
+  refreshIndex(): void {
+    this.idx = this.d.targets.index();
+  }
+
+  private myWallets(): { sol: string; evm: string } {
+    return { sol: this.d.settings.get('MY_WALLET_SOL'), evm: this.d.settings.get('MY_WALLET_EVM').toLowerCase() };
+  }
+
+  // ── the hot path: ~500 messages a second, almost all dropped unparsed ──
+
+  ingestSolana(subject: string, raw: string): void {
+    this.counters.solMsgs++;
+    const mint = mintFromSubject(subject);
+    if (mint && this.counters.solMsgs % 500 === 0) this.lastSeenMint = mint;
+    const trader = peekSolanaTrader(raw);
+    const target = trader ? this.idx.sol.get(trader) : undefined;
+    const me = !!trader && trader === this.myWallets().sol;
+    const watched = !!mint && this.d.market.isWatched(mint);
+    if (!target && !me && !watched) return;
+    const t = parseSolanaTrade(raw);
+    if (!t) {
+      this.counters.unparsed++;
+      return;
+    }
+    this.counters.parsed++;
+    this.route(t, target && t.trader === target.sol_address ? target : undefined, me && t.trader === this.myWallets().sol);
+  }
+
+  ingestEvm(subject: string, raw: string): void {
+    this.counters.evmMsgs++;
+    const token = tokenFromSubject(subject)?.token;
+    const traders = peekEvmTraders(raw);
+    const my = this.myWallets().evm;
+    const target = traders.map((a) => this.idx.evm.get(a)).find(Boolean);
+    const me = !!my && traders.includes(my);
+    const watched = !!token && this.d.market.isWatched(token);
+    if (!target && !me && !watched) return;
+    const t = parseEvmTrade(raw);
+    if (!t) {
+      this.counters.unparsed++;
+      return;
+    }
+    this.counters.parsed++;
+    this.route(t, target && t.trader === target.evm_address ? target : undefined, !!my && t.trader === my);
+  }
+
+  private route(t: Trade, target: TargetRow | undefined, me: boolean): void {
+    if (this.d.market.isWatched(t.mint)) {
+      this.d.market.onTrade(t);
+      this.onPrice(t);
+    }
+    if (me) this.onOwnTrade(t);
+    if (target) this.onTargetTrade(t, target);
+  }
+
+  // ── signals and entries ──────────────────────────────────────────────
+
+  private onTargetTrade(t: Trade, target: TargetRow): void {
+    this.counters.targetTrades++;
+    if (t.side === 'sell') {
+      const p = this.open;
+      if (p && p.status === 'open' && p.mint === t.mint && p.target_sol === target.sol_address && this.d.settings.get('EXIT_ON_TARGET_SELL')) {
+        this.d.log.info(`${target.username ?? 'alvo'} vendeu ${p.symbol ?? ''}; saio junto`, 'exit');
+        void this.exit(p, 'target_sold');
+      }
+      return;
+    }
+    const s = this.d.settings.all();
+    const now = this.now();
+    const day = dayKey(now, s.TIMEZONE);
+    const d = decide(t, {
+      settings: s,
+      now,
+      target,
+      enginePaused: this.paused,
+      inPosition: !!this.open,
+      sweepPending: !!this.d.bank.pending(),
+      entriesToday: entriesToday(this.d.store, t.mint, day),
+    });
+    const sig = recordSignal(this.d.store, t, target, d, now);
+    if (!sig) return;
+    this.d.targets.recordBuy(target.id, t.at);
+    this.emit('signal', sig);
+    if (d.copy) {
+      this.d.log.info(`Sinal: ${target.username ?? target.sol_address.slice(0, 6)} comprou ${fmtUsd(t.amountUsd)} de ${t.symbol || t.mint.slice(0, 6)} — copiando`, 'signal');
+      void this.enter(t, target, sig, day);
+    }
+  }
+
+  private async enter(t: Trade, target: TargetRow, sig: SignalRow, day: string): Promise<void> {
+    const s = this.d.settings.all();
+    const startedAt = this.now();
+    // The coin is priced from this moment, the target's own trade first.
+    this.d.market.watch(t.mint);
+    this.d.market.onTrade(t);
+    const pos = this.d.positions.create({ signal_id: sig.id, mode: s.MODE, chain: t.chain, mint: t.mint, symbol: t.symbol, name: t.name, target_sol: target.sol_address, day, opened_at: startedAt });
+    this.open = pos;
+    this.livePrice = { priceUsd: t.priceUsd, at: t.at };
+    this.emit('position', pos);
+    const latency: Record<string, number> = { block_to_signal: Math.max(0, sig.received_at - t.at) };
+    const fail = (reason: string, extra: Record<string, number> = {}) => {
+      this.d.positions.fail(pos.id, reason, { ...latency, ...extra });
+      markSignal(this.d.store, sig.id, 'skip', `compra não feita: ${reason}`, pos.id);
+      this.d.market.unwatch(t.mint);
+      this.open = null;
+      this.livePrice = null;
+      this.sellAfterFill = false;
+      this.d.log.warn(`Não entrei em ${t.symbol || t.mint.slice(0, 6)}: ${reason}`, 'entry_failed');
+      this.emit('position', this.d.positions.get(pos.id));
+    };
+    try {
+      if (s.VERIFY_ON_PROFILE) {
+        const v0 = this.now();
+        const verdict = await this.d.api.verifyOnProfile(target.sol_address, t.mint, t.at);
+        latency.profile_check = this.now() - v0;
+        if (verdict !== 'buy') return fail(verdict === 'receive' ? 'o perfil do alvo mostra RECEBIMENTO, não compra' : 'a compra não apareceu no perfil do alvo');
+      }
+      const r = await this.d.executor.buy({
+        mint: t.mint,
+        chain: t.chain,
+        symbol: t.symbol,
+        targetSol: target.sol_address,
+        signalPriceUsd: t.priceUsd,
+        feeRate: feeRate(t),
+        paperBalanceUsd: this.d.bank.state().balance_usd,
+      });
+      if (!r.ok) return fail(r.reason, r.latency);
+      const all = { ...latency, ...r.latency, signal_to_fill: this.now() - sig.received_at };
+      if (pos.mode === 'paper') this.d.bank.debit(r.costUsd);
+      // Prices are ordered by block time, which the feed gives in whole
+      // seconds. Stamping the fill with my own clock made every later trade
+      // look older than it, and the take profit never saw a new price.
+      const lastTick = this.d.market.lastTick(t.mint);
+      const blockAt = lastTick?.at ?? t.at;
+      this.open = this.d.positions.fill(pos.id, { cost_usd: r.costUsd, tokens: r.tokens, entry_price_usd: r.priceUsd, fee_rate: feeRate(t), latency: all }, blockAt);
+      this.d.positions.recordTrade({ position_id: pos.id, side: 'buy', mode: pos.mode, at: this.now(), usd: r.costUsd, tokens: r.tokens, price_usd: r.priceUsd, fee_usd: r.feeUsd, tx: r.tx, source: r.source });
+      markSignal(this.d.store, sig.id, 'copy', null, pos.id);
+      this.livePrice = { priceUsd: lastTick?.priceUsd ?? r.priceUsd, at: blockAt };
+      this.d.log.info(`Comprei ${t.symbol || t.mint.slice(0, 6)} (${pos.mode === 'paper' ? 'papel' : 'real'}): ${fmtUsd(r.costUsd)} a ${r.priceUsd.toPrecision(4)} — ${r.note}; sinal→compra ${all.signal_to_fill} ms`, 'entry', all);
+      this.emit('position', this.open);
+      if (this.sellAfterFill) {
+        this.sellAfterFill = false;
+        void this.exit(this.open, 'manual');
+      }
+    } catch (e) {
+      fail(`erro inesperado: ${(e as Error).message}`);
+    }
+  }
+
+  // ── prices and exits ─────────────────────────────────────────────────
+
+  private onPrice(t: Trade): void {
+    const p = this.open;
+    if (!p || p.mint !== t.mint || !(t.priceUsd > 0)) return;
+    if (!this.livePrice || t.at >= this.livePrice.at) this.livePrice = { priceUsd: t.priceUsd, at: t.at };
+    const now = this.now();
+    if (now - this.lastPriceEmit > 250) {
+      this.lastPriceEmit = now;
+      this.emit('price', this.positionView());
+    }
+    if (p.status !== 'open' || now < this.sellRetryAt) return;
+    const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all());
+    if (call) {
+      this.d.log.info(`${EXIT_LABELS[call.reason]} em ${p.symbol ?? p.mint.slice(0, 6)}: ${call.pnlPct.toFixed(2)}%`, 'exit');
+      void this.exit(p, call.reason);
+    }
+  }
+
+  // My button. It wins over every rule: an open position closes now, one
+  // still opening closes the moment it fills.
+  sellNow(): { ok: boolean; message: string } {
+    const p = this.open;
+    if (!p) return { ok: false, message: 'Não há posição aberta' };
+    if (p.status === 'opening') {
+      this.sellAfterFill = true;
+      return { ok: true, message: 'A compra ainda está em andamento; vendo assim que entrar' };
+    }
+    if (p.status === 'closing') return { ok: true, message: 'Já está vendendo' };
+    this.d.log.info(`Venda manual de ${p.symbol ?? p.mint.slice(0, 6)}`, 'exit');
+    void this.exit(p, 'manual');
+    return { ok: true, message: 'Vendendo 100%' };
+  }
+
+  private async exit(p: PositionRow, reason: ExitReason): Promise<void> {
+    if (!this.d.positions.markClosing(p.id, reason)) return;
+    this.open = this.d.positions.get(p.id) ?? null;
+    this.emit('position', this.open);
+    try {
+      if (this.livePrice) this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at);
+      const r = await this.d.executor.sell(this.d.positions.get(p.id)!);
+      if (!r.ok) {
+        this.d.positions.reopen(p.id, `venda falhou: ${r.reason}`);
+        this.open = this.d.positions.get(p.id) ?? null;
+        this.sellRetryAt = this.now() + 5000;
+        this.d.log.warn(`Venda de ${p.symbol ?? p.mint.slice(0, 6)} falhou: ${r.reason}. Tento de novo em 5 s se a regra continuar valendo.`, 'exit_failed');
+        this.emit('position', this.open);
+        return;
+      }
+      if (p.mode === 'paper') this.d.bank.credit(r.proceedsUsd);
+      const closed = this.d.positions.close(p.id, r.proceedsUsd, this.now());
+      this.d.positions.recordTrade({ position_id: p.id, side: 'sell', mode: p.mode, at: this.now(), usd: r.proceedsUsd, tokens: r.tokens, price_usd: r.priceUsd, fee_usd: 0, tx: r.tx, source: r.source });
+      this.d.market.unwatch(p.mint);
+      this.open = null;
+      this.livePrice = null;
+      const pnl = closed.pnl_usd ?? 0;
+      this.d.log.info(`Vendi ${p.symbol ?? p.mint.slice(0, 6)} (${EXIT_LABELS[reason]}): ${fmtUsd(r.proceedsUsd)}, resultado ${pnl >= 0 ? '+' : ''}${fmtUsd(pnl)} — ${r.note}`, 'close', { reason, ...r.latency });
+      this.emit('position', closed);
+      this.lastBalanceAt = 0;
+      this.checkSweep();
+    } catch (e) {
+      this.d.positions.reopen(p.id, `venda falhou: ${(e as Error).message}`);
+      this.open = this.d.positions.get(p.id) ?? null;
+      this.sellRetryAt = this.now() + 5000;
+      this.emit('position', this.open);
+    }
+  }
+
+  // A trade of mine that no order was waiting for: either the feed caught up
+  // after a toast, or I traded by hand in the bot's Chrome.
+  private onOwnTrade(t: Trade): void {
+    if (this.d.market.onOwnTrade(t)) return;
+    const p = this.open;
+    if (t.side === 'buy' && p && p.mint === t.mint && p.status === 'open') {
+      const src = this.d.store.get<{ source: string }>("select source from trades where position_id = ? and side = 'buy' order by id desc limit 1", p.id);
+      if (src?.source === 'toast') {
+        this.d.store.run('update positions set tokens = ?, cost_usd = ?, entry_price_usd = ? where id = ?', t.tokens, t.amountUsd + t.feeUsd, t.priceUsd, p.id);
+        this.open = this.d.positions.get(p.id) ?? null;
+        this.d.log.info(`O feed confirmou a compra de ${p.symbol ?? ''}: corrigi tokens e custo`, 'reconcile');
+        this.emit('position', this.open);
+      }
+      return;
+    }
+    if (t.side === 'sell' && p && p.mint === t.mint && p.status === 'open' && p.mode === 'live') {
+      // I sold on the site myself: the position is closed at what the feed says.
+      const closed = this.d.positions.close(p.id, t.amountUsd - t.feeUsd, this.now());
+      this.d.store.run("update positions set exit_reason = 'manual' where id = ?", p.id);
+      this.d.market.unwatch(p.mint);
+      this.open = null;
+      this.livePrice = null;
+      this.d.log.info(`Vi uma venda minha de ${p.symbol ?? ''} feita fora do painel; fechei a posição`, 'reconcile');
+      this.emit('position', closed);
+      return;
+    }
+    this.d.log.warn(`Vi uma negociação minha que o bot não fez: ${t.side} ${fmtUsd(t.amountUsd)} de ${t.symbol || t.mint.slice(0, 6)}`, 'reconcile');
+  }
+
+  // ── the one-second tick ──────────────────────────────────────────────
+
+  private async tick(): Promise<void> {
+    const now = this.now();
+    const p = this.open;
+    // The time stop needs no trade to fire.
+    if (p && p.status === 'open' && this.livePrice && now >= this.sellRetryAt) {
+      const call = evaluateExit(p, this.livePrice.priceUsd, now, this.d.settings.all());
+      if (call?.reason === 'time') void this.exit(p, 'time');
+    }
+    if (p && this.livePrice && now - this.pricePersistedAt > 2000) {
+      this.pricePersistedAt = now;
+      this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at);
+    }
+    if (!p) this.checkSweep();
+    await this.syncWallets();
+    if (!p && this.d.settings.get('MODE') === 'live' && now - this.lastBalanceAt > 30_000) await this.readLiveBalance();
+    if (now - this.lastEvmRound > 60_000 && !this.resolvingEvm) {
+      this.lastEvmRound = now;
+      void this.resolveEvm();
+    }
+    if (now % 2000 < 1000) this.emit('feed', this.feedStats());
+  }
+
+  private checkSweep(): void {
+    const made = this.d.bank.check(!this.open);
+    if (made) {
+      const verb = made.status === 'pending' ? 'Resgate pendente (retire no pump.fun e confirme)' : 'Resgate simulado';
+      this.d.log.info(`${verb}: ${fmtUsd(made.amount_usd)} para a Phantom (${made.reason}); ficam ${fmtUsd(made.balance_after)}`, 'sweep', made);
+      this.emit('bank');
+    }
+  }
+
+  private async readLiveBalance(): Promise<void> {
+    this.lastBalanceAt = this.now();
+    const page = this.d.browser.currentPage();
+    if (!page || this.d.executor.busy) return;
+    const usd = await topbarBalanceUsd(page).catch(() => null);
+    if (usd !== null) {
+      this.d.bank.setBalance(usd);
+      this.emit('bank');
+    }
+  }
+
+  // My own wallet comes from the bot's Chrome login; its EVM twin from pump.fun.
+  private async syncWallets(): Promise<void> {
+    const s = this.d.settings;
+    const logged = this.d.browser.info.address;
+    if (!s.get('MY_WALLET_SOL') && logged) {
+      s.patch({ MY_WALLET_SOL: logged });
+      this.d.log.info(`Minha carteira detectada pelo login: ${logged}`, 'wallet');
+    }
+    const sol = s.get('MY_WALLET_SOL');
+    if (sol && !s.get('MY_WALLET_EVM') && !this.myEvmResolved) {
+      this.myEvmResolved = true;
+      const evm = await this.d.api.getEvmAddress(sol).catch(() => null);
+      if (evm) s.patch({ MY_WALLET_EVM: evm });
+    }
+  }
+
+  private async resolveEvm(): Promise<void> {
+    if (!this.d.targets.needingEvm().length) return;
+    this.resolvingEvm = true;
+    try {
+      const r = await resolveEvmAddresses(this.d.targets, this.d.api, () => this.refreshIndex());
+      this.refreshIndex();
+      if (r.resolved) this.emit('targets');
+      if (r.stoppedBy) this.d.log.warn(`Endereços EVM: ${r.stoppedBy}`);
+    } finally {
+      this.resolvingEvm = false;
+    }
+  }
+
+  // ── commands from the dashboard ──────────────────────────────────────
+
+  async track(size: number, period: string, sort: string): Promise<{ count: number }> {
+    const board = await this.d.api.getBoard(period, sort, size);
+    if (!board.length) throw new Error('O ranking veio vazio');
+    const list = this.d.targets.pin(board, { source: 'board', period, sort, note: `top ${board.length} ${period}/${sort}` });
+    this.refreshIndex();
+    this.d.log.info(`Rastreei o top ${board.length} (${period}, ${sort}); lista #${list.id} fixada`, 'track');
+    this.emit('targets');
+    this.lastEvmRound = 0;
+    if (this.d.settings.get('TRIAGE_ENABLED')) void this.runTriage();
+    return { count: board.length };
+  }
+
+  async runTriage(): Promise<void> {
+    if (this.triage.running) return;
+    const s = this.d.settings.all();
+    const list = this.d.targets.list();
+    if (!list.length) {
+      this.triage.error = 'Rastreie o ranking antes da triagem';
+      return;
+    }
+    this.triage = { running: true, step: `lendo a atividade de ${list.length} carteiras`, last: this.triage.last, error: '' };
+    this.emit('triage');
+    try {
+      const evidence = await gatherEvidence(list, this.d.api, this.now, (n) => {
+        this.triage.step = `lendo a atividade: ${n}/${list.length}`;
+        this.emit('triage');
+      });
+      this.triage.step = `perguntando ao ${s.TRIAGE_MODEL} (effort ${s.TRIAGE_EFFORT})`;
+      this.emit('triage');
+      const r = await runTriage({ evidence, keep: s.TRIAGE_KEEP, model: s.TRIAGE_MODEL, effort: s.TRIAGE_EFFORT, minBuyUsd: s.MIN_TARGET_BUY_USD, takeProfitPct: s.TAKE_PROFIT_PCT, cwd: TRIAGE_DIR });
+      const byAddr = new Map(list.map((t) => [t.sol_address, t]));
+      const entries = r.selected.map((p, i) => {
+        const t = byAddr.get(p.address)!;
+        return { rank: i + 1, walletAddress: p.address, username: t.username ?? '', pnlUsd: t.pnl_usd ?? 0, realizedPnlUsd: t.realized_pnl_usd ?? 0, unrealizedPnlUsd: t.unrealized_pnl_usd ?? 0, positionsCount: t.positions_count ?? 0 };
+      });
+      const notes = new Map(r.selected.map((p) => [p.address, `${p.score ?? '?'} — ${p.reason}`]));
+      const active = this.d.targets.activeList();
+      this.d.targets.pin(entries, { source: 'triage', period: active?.period ?? undefined, sort: active?.sort ?? undefined, note: `triagem ${s.TRIAGE_MODEL}/${s.TRIAGE_EFFORT}: ${r.selected.length} de ${list.length}` }, notes);
+      this.refreshIndex();
+      this.triage = { running: false, step: '', last: { ...r, at: this.now() }, error: '' };
+      this.d.log.info(`Triagem: fiquei com ${r.selected.length} de ${list.length} (${s.TRIAGE_MODEL}, ${s.TRIAGE_EFFORT}${r.costUsd !== null ? `, US$ ${r.costUsd.toFixed(2)}` : ''})`, 'triage');
+      this.emit('targets');
+    } catch (e) {
+      this.triage = { running: false, step: '', last: this.triage.last, error: (e as Error).message };
+      this.d.log.warn(`Triagem falhou: ${(e as Error).message}`, 'triage');
+    }
+    this.emit('triage');
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.d.log.info(paused ? 'Pausado: nenhuma entrada nova (as saídas continuam)' : 'Retomado', 'pause');
+    this.emit('state');
+  }
+
+  async openBrowser(): Promise<void> {
+    await this.d.browser.ensure(this.d.settings.get('CHROME_PATH'));
+    await this.d.browser.refreshLogin();
+    this.emit('state');
+  }
+
+  async runHealthCheck(): Promise<Check[]> {
+    const page = await this.d.browser.ensure(this.d.settings.get('CHROME_PATH'));
+    await this.d.browser.refreshLogin().catch(() => {});
+    const mint = this.open?.mint ?? this.lastSeenMint ?? '';
+    if (!mint) throw new Error('Ainda não vi nenhuma moeda no feed para testar');
+    const checks = await healthCheck(page, mint, this.d.browser.info);
+    this.health = { at: this.now(), checks };
+    this.emit('state');
+    return checks;
+  }
+
+  // ── what the dashboard reads ─────────────────────────────────────────
+
+  feedStats(): { solana: FeedStats | null; evm: FeedStats | null; counters: Engine['counters']; api: { calls: number; throttled: number; pausedFor: number } } {
+    return {
+      solana: this.solFeed?.snapshot() ?? null,
+      evm: this.evmFeed?.snapshot() ?? null,
+      counters: this.counters,
+      api: { calls: this.d.api.calls, throttled: this.d.api.throttled, pausedFor: this.d.api.pausedFor },
+    };
+  }
+
+  positionView(): (PositionRow & { price_now: number | null; value_now: number | null; pnl_pct_now: number | null; tp_price: number | null }) | null {
+    const p = this.open;
+    if (!p) return null;
+    const price = this.livePrice?.priceUsd ?? p.last_price_usd;
+    const tp = this.d.settings.get('TAKE_PROFIT_PCT');
+    return {
+      ...p,
+      price_now: price ?? null,
+      value_now: price && p.tokens ? valueUsd(p, price) : null,
+      pnl_pct_now: price && p.tokens ? pnlPct(p, price) : null,
+      tp_price: tp > 0 && p.cost_usd && p.tokens ? (p.cost_usd * (1 + tp / 100)) / p.tokens : null,
+    };
+  }
+}
