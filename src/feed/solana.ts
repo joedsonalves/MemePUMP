@@ -38,7 +38,8 @@ interface SolanaPayload {
   protocolFeeUsd?: string | number;
   lpFeeUsd?: string | number;
   creatorFeeUsd?: string | number;
-  coinMeta?: { name?: string; symbol?: string };
+  creatorAddress?: string;
+  coinMeta?: { name?: string; symbol?: string; creator?: string; createdTs?: number | string };
 }
 
 // A message that is not a well-formed trade becomes null. The caller counts
@@ -75,5 +76,7 @@ export function parseSolanaTrade(raw: string): Trade | null {
     program: j.program ?? 'unknown',
     symbol: j.coinMeta?.symbol ?? '',
     name: j.coinMeta?.name ?? '',
+    creator: j.creatorAddress ?? j.coinMeta?.creator ?? '',
+    coinCreatedAt: toNumber(j.coinMeta?.createdTs) || 0,
   };
 }

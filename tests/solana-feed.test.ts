@@ -47,6 +47,16 @@ test('a double-encoded processed message becomes a trade', () => {
   assert.ok(feeRate(t) > 0.012 && feeRate(t) < 0.013, 'about 1.25%, pump.fun\'s rate');
 });
 
+test('the coin\'s creator and birth come through, so a launch buy can be told apart', () => {
+  // Gladey's SCAR on 2026-09-28: the trader is the creator, buying at creation.
+  const t = parseSolanaTrade(processed({ creatorAddress: TRADER, coinMeta: { name: 'SCAR', symbol: 'SCAR', creator: TRADER, createdTs: 1790569226000 } }));
+  assert.equal(t?.creator, TRADER);
+  assert.equal(t?.coinCreatedAt, 1790569226000);
+  const other = parseSolanaTrade(processed({ creatorAddress: undefined, coinMeta: { symbol: 'X', creator: 'CJGcUVCsvR6sKhFF7zbr8XzPHWqLK8giURJxiw7VYfFp' } }));
+  assert.equal(other?.creator, 'CJGcUVCsvR6sKhFF7zbr8XzPHWqLK8giURJxiw7VYfFp', 'coinMeta.creator is the fallback');
+  assert.equal(other?.coinCreatedAt, 0, 'an unknown birth is 0, never a guess');
+});
+
 test('the trader is peeked without parsing, straight from the escaped payload', () => {
   assert.equal(peekSolanaTrader(processed()), TRADER);
   assert.equal(peekSolanaTrader('{"nothing":"here"}'), null);

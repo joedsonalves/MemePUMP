@@ -21,6 +21,11 @@ export interface Trade {
   program: string;
   symbol: string;
   name: string;
+  // Who created the coin and when, when the feed says. A creator buying its
+  // own coin at launch is not a trader choosing a coin — see the vault trap
+  // "Copying a creator's buy is buying their exit".
+  creator?: string;
+  coinCreatedAt?: number;
 }
 
 // pump.fun's own programs: the bonding curve and PumpSwap.
