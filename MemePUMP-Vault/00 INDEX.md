@@ -22,11 +22,13 @@ does not transfer between them without checking.**
 - [[ADR 003 - Only a trade is a signal]]
 - [[ADR 004 - One position, the whole bankroll]]
 - [[ADR 005 - Paper first, sweeps simulated]]
+- [[ADR 006 - A live sweep waits for me]]
 
 ## Measurements
 
 - [[The realtime feed, measured]] — rates, bandwidth, delay, coverage
 - [[The REST endpoints, measured]] — what throttles and what does not
+- [[The first paper hour]] — 4.5 s from block to fill, and the stop question
 
 ## Reference
 
@@ -42,6 +44,8 @@ does not transfer between them without checking.**
 
 - [[The open positions list shows gifts as buys]]
 - [[The lite feed drops a sixth of the trades]]
+- [[The MAX button is Max in the page]]
+- [[The cross-chain panel speaks the site's language]]
 
 ## Prompts
 
@@ -52,3 +56,4 @@ does not transfer between them without checking.**
 ## Sessions
 
 - [[2026-09-27 - The feed is free]]
+- [[2026-09-28 - The first paper hour]]
