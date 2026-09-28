@@ -62,9 +62,10 @@ The module map is in `PRD.md` §6.
 
 ## Testing
 
-`npm test` (`node --test`). Every test is offline: no test opens a socket or
-a browser, and no test touches `data/` — each gets its own database. If the
-suite slows down, something started calling the network.
+`npm test` (`node --test`). Every test is offline: no test reaches the
+internet or a browser (the dashboard test listens on 127.0.0.1 only), and no
+test touches `data/` — each gets its own database. The whole suite runs in
+under a second; if it slows down, something started calling the network.
 
 `npm run typecheck` runs `tsc --noEmit`.
 
