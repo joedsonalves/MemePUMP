@@ -1,0 +1,177 @@
+// pump.fun's REST endpoints — the side channel. The feed does the watching;
+// REST is only for the board when I ask for it, each target's EVM address
+// once, and the optional check of a signal on the target's profile.
+//
+// Every call goes through one queue with a minimum gap between requests, and
+// a 429 stops the whole queue for as long as Retry-After says. The throttle is
+// per IP and the Chrome that trades for me shares that IP, so bursting here
+// could slow down my own trades.
+import { FRONTEND_API, PROFILE_API, USER_AGENT } from './config.ts';
+import { EVM_ADDRESS } from './feed/trade.ts';
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface BoardEntry {
+  rank: number;
+  walletAddress: string;
+  username: string;
+  pnlUsd: number;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  positionsCount: number;
+}
+
+export interface ActivityToken {
+  mint?: string;
+  amount?: string;
+  metadata?: { symbol?: string; name?: string };
+}
+
+export interface ActivityRow {
+  tx_hash: string;
+  block_time: number;
+  transaction_type: string;
+  type: string;
+  chain?: string;
+  sol_value?: number;
+  token_in?: ActivityToken;
+  token_out?: ActivityToken;
+  token_transferred?: ActivityToken;
+}
+
+export type ProfileVerdict = 'buy' | 'receive' | 'none';
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface ApiOptions {
+  fetchImpl?: FetchLike;
+  minIntervalMs?: number;
+  maxRetryAfterMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const HEADERS = { 'user-agent': USER_AGENT, accept: 'application/json', origin: 'https://pump.fun', referer: 'https://pump.fun/' };
+
+export class PumpApi {
+  private readonly fetchImpl: FetchLike;
+  private readonly minIntervalMs: number;
+  private readonly maxRetryAfterMs: number;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private chain: Promise<unknown> = Promise.resolve();
+  private lastAt = 0;
+  private blockedUntil = 0;
+  calls = 0;
+  throttled = 0;
+
+  constructor(opts: ApiOptions = {}) {
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.minIntervalMs = opts.minIntervalMs ?? 800;
+    this.maxRetryAfterMs = opts.maxRetryAfterMs ?? 180_000;
+    this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  get pausedFor(): number {
+    return Math.max(0, this.blockedUntil - this.now());
+  }
+
+  // One request at a time, in order. A caller that queues behind a 429 simply
+  // waits; nothing is dropped.
+  request<T>(url: string, retries = 2): Promise<T> {
+    const run = this.chain.then(() => this.send<T>(url, retries));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async send<T>(url: string, retries: number): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      const wait = Math.max(this.blockedUntil - this.now(), this.lastAt + this.minIntervalMs - this.now(), 0);
+      if (wait > 0) await this.sleep(wait);
+      this.lastAt = this.now();
+      this.calls++;
+      const res = await this.fetchImpl(url, { headers: HEADERS });
+      if (res.status === 429) {
+        this.throttled++;
+        const after = Number(res.headers.get('retry-after'));
+        const ms = Math.min(this.maxRetryAfterMs, Number.isFinite(after) && after > 0 ? after * 1000 : 30_000);
+        this.blockedUntil = this.now() + ms;
+        if (attempt < retries) continue;
+        throw new ApiError(`pump.fun limitou as consultas (429); pausei por ${Math.round(ms / 1000)}s`, 429);
+      }
+      if (!res.ok) throw new ApiError(`pump.fun respondeu ${res.status} em ${new URL(url).pathname}`, res.status);
+      return (await res.json()) as T;
+    }
+  }
+
+  async getBoard(period: string, sort: string, limit: number): Promise<BoardEntry[]> {
+    const url = `${FRONTEND_API}/pnl-leaderboard?period=${encodeURIComponent(period)}&sort=${encodeURIComponent(sort)}&limit=${Math.min(100, Math.max(1, Math.floor(limit)))}`;
+    const j = await this.request<{ entries?: unknown[] }>(url);
+    if (!Array.isArray(j.entries)) throw new ApiError('o ranking veio sem a lista de carteiras', 0);
+    return parseBoard(j.entries);
+  }
+
+  // pump.fun gives a user one EVM address for every EVM chain.
+  async getEvmAddress(solAddress: string): Promise<string | null> {
+    const j = await this.request<{ data?: { multi_chain_breakdown?: Record<string, { wallet_address?: string }> } }>(
+      `${PROFILE_API}/balance/summary/${solAddress}?multi_chain=true`,
+    );
+    for (const v of Object.values(j.data?.multi_chain_breakdown ?? {})) {
+      if (v?.wallet_address && EVM_ADDRESS.test(v.wallet_address)) return v.wallet_address.toLowerCase();
+    }
+    return null;
+  }
+
+  async getActivity(solAddress: string): Promise<ActivityRow[]> {
+    const j = await this.request<{ transactions?: ActivityRow[] }>(`${PROFILE_API}/transactions/${solAddress}?dustFilter=true&includeEvm=true`);
+    return Array.isArray(j.transactions) ? j.transactions : [];
+  }
+
+  // The optional second opinion on a signal: did the target's own activity
+  // record this as a BUY, or did the coin just arrive in its wallet?
+  async verifyOnProfile(solAddress: string, mint: string, tradeAt: number, budgetMs = 8000): Promise<ProfileVerdict> {
+    const deadline = this.now() + budgetMs;
+    for (;;) {
+      const verdict = classifyActivity(await this.getActivity(solAddress), mint, tradeAt);
+      if (verdict !== 'none' || this.now() + 1500 > deadline) return verdict;
+      // The profile indexes a little after the feed; I give it a moment.
+      await this.sleep(1500);
+    }
+  }
+}
+
+export function parseBoard(entries: unknown[]): BoardEntry[] {
+  const out: BoardEntry[] = [];
+  for (const e of entries as Record<string, unknown>[]) {
+    const wallet = typeof e?.walletAddress === 'string' ? e.walletAddress : '';
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) continue;
+    out.push({
+      rank: Number(e.rank) || out.length + 1,
+      walletAddress: wallet,
+      username: typeof e.username === 'string' ? e.username : '',
+      pnlUsd: Number(e.pnlUsd) || 0,
+      realizedPnlUsd: Number(e.realizedPnlUsd) || 0,
+      unrealizedPnlUsd: Number(e.unrealizedPnlUsd) || 0,
+      positionsCount: Number(e.positionsCount) || 0,
+    });
+  }
+  return out;
+}
+
+// A BUY swap whose incoming token is the coin, around the time of the trade.
+// A RECEIVE of the coin is reported as such, so the reason on screen says
+// exactly what the profile showed.
+export function classifyActivity(rows: ActivityRow[], mint: string, tradeAt: number): ProfileVerdict {
+  const want = mint.toLowerCase();
+  const near = (r: ActivityRow) => Math.abs(r.block_time * 1000 - tradeAt) <= 120_000;
+  if (rows.some((r) => r.transaction_type === 'BUY' && r.type === 'SWAP' && r.token_in?.mint?.toLowerCase() === want && near(r))) return 'buy';
+  if (rows.some((r) => r.transaction_type === 'RECEIVE' && r.token_transferred?.mint?.toLowerCase() === want && near(r))) return 'receive';
+  return 'none';
+}
