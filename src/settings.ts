@@ -36,6 +36,7 @@ export interface SettingsValues {
   TRACK_SORT: 'combined' | 'realized' | 'unrealized';
   TRIAGE_ENABLED: boolean;
   TRIAGE_KEEP: number;
+  TRIAGE_MAX_CREATED_COINS: number;
   TRIAGE_MODEL: string;
   TRIAGE_EFFORT: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   TIMEZONE: string;
@@ -79,6 +80,7 @@ export const DEFAULTS: SettingsValues = {
   TRACK_SORT: 'combined',
   TRIAGE_ENABLED: false,
   TRIAGE_KEEP: 20,
+  TRIAGE_MAX_CREATED_COINS: 20,
   TRIAGE_MODEL: 'claude-opus-5-5',
   TRIAGE_EFFORT: 'max',
   TIMEZONE: 'America/Sao_Paulo',
@@ -156,6 +158,7 @@ export const FIELDS: FieldDef[] = [
 
   { key: 'TRIAGE_ENABLED', group: 'triagem', type: 'boolean', label: 'Triagem ligada', help: 'Depois de rastrear, o Claude Code desta máquina escolhe os mais promissores.' },
   { key: 'TRIAGE_KEEP', group: 'triagem', type: 'number', min: 1, max: 100, step: 1, label: 'Quantos manter', help: 'Quantas carteiras a triagem mantém.' },
+  { key: 'TRIAGE_MAX_CREATED_COINS', group: 'triagem', type: 'number', min: 0, max: 100_000, step: 1, zeroOff: true, label: 'Descartar quem criou ao menos N moedas', help: 'Regra antes do agente: carteira que lança moedas sai da lista, por melhor que pareça. O Gladey tinha criado 12.482. 0 = regra desligada.' },
   { key: 'TRIAGE_MODEL', group: 'triagem', type: 'string', label: 'Modelo', help: 'Qualquer modelo aceito pelo claude --model.', suggestions: [
     { value: 'claude-opus-5-5', label: 'Opus 5.5' },
     { value: 'claude-fable-5-1', label: 'Fable 5.1' },

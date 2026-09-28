@@ -1,86 +1,158 @@
-// Optional triage: hand the evidence on the tracked wallets to the Claude
-// Code CLI signed in on this machine, with the model and effort I choose,
-// and keep the K most promising and active. It is off by default — the feed
-// already watches every target for free — and it is a heuristic read by a
-// language model, never proof.
+// The triage: which of the tracked wallets are worth copying. It runs in two
+// stages. First, rules that cannot be argued with: a wallet that launches
+// coins, or that my feed caught buying in a coin's launch second, is out,
+// however good its numbers look — a launcher's win rate is not trading skill,
+// and on 2026-09-28 the best-looking wallet of the top 40 (45 wins, 2 losses,
+// 17 in a row) was Gladey, who had created 12,482 coins. Then the Claude Code
+// CLI signed in on this machine, with the model and effort I choose, reads
+// the evidence on the rest and keeps the K most promising. It is a heuristic
+// read by a language model, never proof.
 //
-// The evidence goes in on stdin, not on the command line: forty wallets of
-// JSON do not fit Windows' 32 KB command line. No tools are enabled, and an
-// address that was not in the input is never accepted.
+// The evidence comes from pump.fun's own P&L engine (which reads the V2
+// instructions right, unlike the activity tab), from the count of coins each
+// wallet created, and from what my feed saw it buy. It goes to the model on
+// stdin — a hundred wallets of JSON do not fit a Windows command line — with
+// no tools enabled, and an address that was not in the input is never kept.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ActivityRow, PumpApi } from './pumpapi.ts';
+import type { PortfolioPosition, PumpApi } from './pumpapi.ts';
+import { LAUNCH_WINDOW_MS } from './signals.ts';
+import type { Store } from './store.ts';
 import type { TargetRow } from './targets.ts';
 
-const CURRENCIES = new Set([
-  'So11111111111111111111111111111111111111112',
-  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
-  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
-  '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-]);
+export const WINDOW_MS = 24 * 3600_000;
 
 export interface WalletEvidence {
   address: string;
   username: string;
   rank: number | null;
   board: { pnlUsd: number | null; realizedPnlUsd: number | null; unrealizedPnlUsd: number | null; positionsCount: number | null };
-  recent: {
-    rows: number;
-    buys: number;
-    sells: number;
-    receives: number;
-    sends: number;
-    evmTrades: number;
-    distinctCoins: number;
-    avgBuySol: number | null;
-    lastTradeMinAgo: number | null;
-    spanMin: number | null;
+  // Positions closed in the last 24 hours, by pump.fun's P&L engine.
+  last24h: {
+    closed: number;
+    wins: number;
+    losses: number;
+    winRatePct: number | null;
+    realizedUsd: number;
+    bestStreak: number;
+    currentStreak: number;
+    medianBuyUsd: number | null;
+    withTransfers: number;
+    lastCloseMinAgo: number | null;
   };
-  seenByMe: { buysSeen: number; lastBuyMinAgo: number | null };
+  created: { coins: number | null; newestDaysAgo: number | null };
+  // What my own feed saw this wallet buy in the last 24 hours.
+  feed: { buys: number; buysAboveMin: number; launchBuys: number; medianCoinAgeSec: number | null; lastBuyMinAgo: number | null };
+  // What could not be read, so an empty field is never mistaken for a zero.
+  missing: string[];
 }
 
-// What the last page of a wallet's activity says about how it trades.
-export function summarizeActivity(rows: ActivityRow[], now: number): WalletEvidence['recent'] {
-  const swaps = rows.filter((r) => r.type === 'SWAP');
-  const buys = swaps.filter((r) => r.transaction_type === 'BUY');
-  const coins = new Set<string>();
-  for (const r of swaps) for (const t of [r.token_in, r.token_out]) if (t?.mint && !CURRENCIES.has(t.mint)) coins.add(t.mint.toLowerCase());
-  const times = rows.map((r) => r.block_time * 1000).filter(Number.isFinite);
-  const lastSwap = Math.max(0, ...swaps.map((r) => r.block_time * 1000));
-  const buySol = buys.map((r) => Number(r.sol_value)).filter((n) => Number.isFinite(n) && n > 0);
+const median = (xs: number[]): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)]!;
+};
+
+export function summarizeClosed(positions: PortfolioPosition[], now: number): WalletEvidence['last24h'] {
+  const sorted = [...positions].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+  let wins = 0;
+  let losses = 0;
+  let best = 0;
+  let run = 0;
+  let realized = 0;
+  for (const p of sorted) {
+    const r = Number(p.realizedPnlUsd ?? p.pnlUsd ?? 0);
+    realized += r;
+    if (r > 0) {
+      wins++;
+      run++;
+      best = Math.max(best, run);
+    } else {
+      losses++;
+      run = 0;
+    }
+  }
+  let current = 0;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (Number(sorted[i]!.realizedPnlUsd ?? 0) > 0) current++;
+    else break;
+  }
+  const last = sorted.length ? Date.parse(sorted[sorted.length - 1]!.updatedAt) : 0;
   return {
-    rows: rows.length,
-    buys: buys.length,
-    sells: swaps.filter((r) => r.transaction_type === 'SELL').length,
-    receives: rows.filter((r) => r.transaction_type === 'RECEIVE').length,
-    sends: rows.filter((r) => r.transaction_type === 'SEND').length,
-    evmTrades: swaps.filter((r) => !!r.chain).length,
-    distinctCoins: coins.size,
-    avgBuySol: buySol.length ? buySol.reduce((a, b) => a + b, 0) / buySol.length : null,
-    lastTradeMinAgo: lastSwap > 0 ? Math.round((now - lastSwap) / 60_000) : null,
-    spanMin: times.length > 1 ? Math.round((Math.max(...times) - Math.min(...times)) / 60_000) : null,
+    closed: sorted.length,
+    wins,
+    losses,
+    winRatePct: sorted.length ? (wins / sorted.length) * 100 : null,
+    realizedUsd: realized,
+    bestStreak: best,
+    currentStreak: current,
+    medianBuyUsd: median(sorted.map((p) => Number(p.amountBoughtUsd)).filter((n) => Number.isFinite(n) && n > 0)),
+    withTransfers: sorted.filter((p) => p.hasTransfers).length,
+    lastCloseMinAgo: last ? Math.round((now - last) / 60_000) : null,
   };
 }
 
-export async function gatherEvidence(targets: TargetRow[], api: PumpApi, now: () => number = Date.now, onProgress: (done: number) => void = () => {}): Promise<WalletEvidence[]> {
+export function feedStats(store: Store, wallet: string, minUsd: number, since: number, now: number): WalletEvidence['feed'] {
+  const rows = store.all<{ trade_at: number | null; amount_usd: number | null; coin_created_at: number | null }>(
+    'select trade_at, amount_usd, coin_created_at from signals where target_sol = ? and received_at >= ?',
+    wallet,
+    since,
+  );
+  const aged = rows.filter((r) => r.trade_at && r.coin_created_at);
+  const last = Math.max(0, ...rows.map((r) => r.trade_at ?? 0));
+  const age = median(aged.map((r) => (r.trade_at! - r.coin_created_at!) / 1000));
+  return {
+    buys: rows.length,
+    buysAboveMin: rows.filter((r) => (r.amount_usd ?? 0) >= minUsd).length,
+    launchBuys: aged.filter((r) => Math.abs(r.trade_at! - r.coin_created_at!) <= LAUNCH_WINDOW_MS).length,
+    medianCoinAgeSec: age === null ? null : Math.round(age),
+    lastBuyMinAgo: last ? Math.round((now - last) / 60_000) : null,
+  };
+}
+
+// The rules that run before any model: a reason to drop, or null.
+export function ruleVerdict(e: WalletEvidence, maxCreatedCoins: number): string | null {
+  if (maxCreatedCoins > 0 && (e.created.coins ?? 0) >= maxCreatedCoins) return `lançador: criou ${e.created.coins} moedas`;
+  if (e.feed.launchBuys > 0) return `comprou no lançamento de moedas (${e.feed.launchBuys}x no meu feed)`;
+  return null;
+}
+
+export async function gatherEvidence(
+  targets: TargetRow[],
+  api: PumpApi,
+  store: Store,
+  minUsd: number,
+  now: () => number = Date.now,
+  onProgress: (done: number) => void = () => {},
+): Promise<WalletEvidence[]> {
   const out: WalletEvidence[] = [];
   for (const t of targets) {
-    let rows: ActivityRow[] = [];
+    const at = now();
+    const missing: string[] = [];
+    let closed: PortfolioPosition[] = [];
     try {
-      rows = await api.getActivity(t.sol_address);
+      closed = await api.getClosedSince(t.sol_address, at - WINDOW_MS);
     } catch {
-      // A wallet whose activity could not be read goes in with empty
-      // evidence, and the model is told so by the zeros.
+      missing.push('posições fechadas');
+    }
+    let created: { coins: number | null; newestDaysAgo: number | null } = { coins: null, newestDaysAgo: null };
+    try {
+      const c = await api.getCreatedCoins(t.sol_address);
+      created = { coins: c.count, newestDaysAgo: c.newestAt ? Math.round((at - c.newestAt) / 86_400_000) : null };
+    } catch {
+      missing.push('moedas criadas');
     }
     out.push({
       address: t.sol_address,
       username: t.username ?? '',
       rank: t.rank,
       board: { pnlUsd: t.pnl_usd, realizedPnlUsd: t.realized_pnl_usd, unrealizedPnlUsd: t.unrealized_pnl_usd, positionsCount: t.positions_count },
-      recent: summarizeActivity(rows, now()),
-      seenByMe: { buysSeen: t.buys_seen, lastBuyMinAgo: t.last_buy_at ? Math.round((now() - t.last_buy_at) / 60_000) : null },
+      last24h: summarizeClosed(closed, at),
+      created,
+      feed: feedStats(store, t.sol_address, minUsd, at - WINDOW_MS, at),
+      missing,
     });
     onProgress(out.length);
   }
@@ -103,14 +175,27 @@ export const TRIAGE_SCHEMA = {
   required: ['selected'],
 };
 
-export function buildInstruction(keep: number, minBuyUsd: number, takeProfitPct: number): string {
+export interface ExitContext {
+  minBuyUsd: number;
+  takeProfitPct: number;
+  stopLossPct: number;
+  exitMode: 'tp' | 'trailing';
+  trailPct: number;
+}
+
+export function buildInstruction(keep: number, x: ExitContext): string {
+  const exit =
+    x.exitMode === 'trailing'
+      ? `arma um trailing em +${x.takeProfitPct}% que vende quando o valor cai ${x.trailPct}% do aporte a partir do pico`
+      : `vende tudo no take profit de +${x.takeProfitPct}%`;
   return [
-    'Você está escolhendo carteiras para um copy-trader scalper no pump.fun.',
-    `A estratégia: quando uma carteira escolhida COMPRA pelo menos US$ ${minBuyUsd} de uma moeda, o bot compra a mesma moeda com a banca inteira e vende tudo a +${takeProfitPct}%. Uma posição por vez, uma entrada por moeda por dia.`,
-    'As melhores carteiras para isso: compram com frequência AGORA (atividade nas últimas horas); têm lucro realizado consistente, não um único bag não realizado; fazem compras reais (swaps) e não vivem de recebimentos; não parecem isca.',
-    'Evite: carteiras paradas há horas; lucro quase todo não realizado em poucas posições; muito mais RECEIVE/SEND do que BUY/SELL; compras minúsculas.',
-    'Os dados de cada carteira estão no JSON da entrada padrão: "board" é o ranking do pump.fun, "recent" resume a última página de atividade, "seenByMe" são as compras que o meu feed já viu hoje.',
-    `Escolha até ${keep} endereços da lista, do mais promissor ao menos, com uma nota de 0 a 100 e uma razão curta em português para cada um. Use somente endereços que estão no JSON.`,
+    'Você está escolhendo carteiras para um copy-trader no pump.fun.',
+    `Como o bot opera: quando uma carteira escolhida COMPRA pelo menos US$ ${x.minBuyUsd} de uma moeda, o bot compra a mesma moeda com a banca inteira cerca de 4 a 5 segundos depois da compra dela — esse é o atraso real medido. Ele ${exit}, e o stop loss vende em −${x.stopLossPct}%. Uma posição por vez, uma entrada por moeda por dia.`,
+    'Então a carteira ideal compra moedas que continuam subindo por pelo menos alguns minutos depois da compra dela: muitas posições fechadas nas últimas 24 h, lucro realizado positivo, taxa de acerto alta, compras de tamanho relevante, e atividade recente.',
+    'Penalize forte: lucro realizado negativo em 24 h; taxa de acerto abaixo de ~40%; amostra pequena (poucas posições fechadas); muitas posições com transferências (move tokens entre carteiras); compras muito cedo na vida da moeda (mediana de idade da moeda na compra de poucos segundos) — com 4–5 s de atraso nós entramos depois do movimento e viramos a liquidez de saída; lucro do ranking quase todo não realizado.',
+    'Carteiras que criam moedas ou compram no segundo do lançamento já foram retiradas por regra antes de chegar aqui.',
+    'Os dados de cada carteira estão no JSON da entrada padrão: "board" é o ranking do pump.fun; "last24h" são as posições fechadas nas últimas 24 h segundo o motor de lucro do próprio pump.fun; "created" são as moedas que a carteira criou; "feed" são as compras que o meu feed viu nas últimas 24 h, com a idade da moeda no momento da compra; "missing" lista o que não foi possível ler.',
+    `Escolha até ${keep} endereços da lista, do mais promissor ao menos, com uma nota de 0 a 100 e uma razão curta em português citando os números que pesaram. Use somente endereços que estão no JSON. No campo "summary", diga em uma ou duas frases o que achou do conjunto.`,
   ].join('\n');
 }
 
@@ -155,7 +240,7 @@ export function parseTriageOutput(stdout: string, allowed: Set<string>, keep: nu
     const address = typeof raw?.address === 'string' ? raw.address.trim() : '';
     if (!allowed.has(address) || seen.has(address)) continue;
     seen.add(address);
-    selected.push({ address, score: typeof raw.score === 'number' ? raw.score : null, reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 300) : '' });
+    selected.push({ address, score: typeof raw.score === 'number' ? raw.score : null, reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 400) : '' });
     if (selected.length >= keep) break;
   }
   if (!selected.length) throw new TriageError('O claude não escolheu nenhuma carteira da lista');
@@ -198,15 +283,14 @@ export async function runTriage(opts: {
   keep: number;
   model: string;
   effort: string;
-  minBuyUsd: number;
-  takeProfitPct: number;
+  exit: ExitContext;
   cwd: string;
   timeoutMs?: number;
   runner?: Runner;
 }): Promise<TriageResult> {
   const args = [
     '-p',
-    buildInstruction(opts.keep, opts.minBuyUsd, opts.takeProfitPct),
+    buildInstruction(opts.keep, opts.exit),
     '--model',
     opts.model,
     '--effort',

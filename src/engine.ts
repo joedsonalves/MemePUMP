@@ -22,7 +22,7 @@ import type { Settings } from './settings.ts';
 import { decide, entriesToday, markSignal, recordSignal, type SignalRow } from './signals.ts';
 import type { Store } from './store.ts';
 import { resolveEvmAddresses, type TargetIndex, type TargetRow, type Targets } from './targets.ts';
-import { gatherEvidence, runTriage, type TriageResult } from './triage.ts';
+import { gatherEvidence, ruleVerdict, runTriage, type Runner, type TriageResult } from './triage.ts';
 
 export interface EngineDeps {
   store: Store;
@@ -37,6 +37,8 @@ export interface EngineDeps {
   configs: NatsConfigSource;
   log: Logger;
   now?: () => number;
+  // Tests hand in a fake claude; the bot uses the real one.
+  triageRunner?: Runner;
 }
 
 export interface TriageState {
@@ -478,16 +480,28 @@ export class Engine extends EventEmitter {
       this.triage.error = 'Rastreie o ranking antes da triagem';
       return;
     }
-    this.triage = { running: true, step: `lendo a atividade de ${list.length} carteiras`, last: this.triage.last, error: '' };
+    this.triage = { running: true, step: `lendo ${list.length} carteiras: 24 h de posições fechadas e moedas criadas`, last: this.triage.last, error: '' };
     this.emit('triage');
     try {
-      const evidence = await gatherEvidence(list, this.d.api, this.now, (n) => {
-        this.triage.step = `lendo a atividade: ${n}/${list.length}`;
+      const evidence = await gatherEvidence(list, this.d.api, this.d.store, s.MIN_TARGET_BUY_USD, this.now, (n) => {
+        this.triage.step = `lendo as carteiras: ${n}/${list.length}`;
         this.emit('triage');
       });
-      this.triage.step = `perguntando ao ${s.TRIAGE_MODEL} (effort ${s.TRIAGE_EFFORT})`;
+      // The rules first: a launcher never reaches the model.
+      const candidates = evidence.filter((e) => !ruleVerdict(e, s.TRIAGE_MAX_CREATED_COINS));
+      const dropped = evidence.length - candidates.length;
+      if (!candidates.length) throw new Error(`as ${evidence.length} carteiras foram descartadas pelas regras`);
+      this.triage.step = `${dropped} descartadas por regra; ${s.TRIAGE_MODEL} (effort ${s.TRIAGE_EFFORT}) avaliando ${candidates.length}`;
       this.emit('triage');
-      const r = await runTriage({ evidence, keep: s.TRIAGE_KEEP, model: s.TRIAGE_MODEL, effort: s.TRIAGE_EFFORT, minBuyUsd: s.MIN_TARGET_BUY_USD, takeProfitPct: s.TAKE_PROFIT_PCT, cwd: TRIAGE_DIR });
+      const r = await runTriage({
+        evidence: candidates,
+        keep: s.TRIAGE_KEEP,
+        model: s.TRIAGE_MODEL,
+        effort: s.TRIAGE_EFFORT,
+        exit: { minBuyUsd: s.MIN_TARGET_BUY_USD, takeProfitPct: s.TAKE_PROFIT_PCT, stopLossPct: s.STOP_LOSS_PCT, exitMode: s.EXIT_MODE, trailPct: s.TRAIL_PCT },
+        cwd: TRIAGE_DIR,
+        runner: this.d.triageRunner,
+      });
       const byAddr = new Map(list.map((t) => [t.sol_address, t]));
       const entries = r.selected.map((p, i) => {
         const t = byAddr.get(p.address)!;
