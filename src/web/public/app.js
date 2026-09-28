@@ -22,7 +22,7 @@ const fmt = {
   },
   pct(n) {
     if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-    return (n > 0 ? '+' : '') + n.toFixed(2).replace('.', ',') + '%';
+    return (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(2).replace('.', ',') + '%';
   },
   price(p) {
     if (!p || !Number.isFinite(p)) return '—';
@@ -268,18 +268,24 @@ function latencyChips(json) {
     .join(' ');
 }
 
-// Where each exit rule would sell, in dollars of position value.
+// Where each exit rule sells, said twice so it cannot be misread: the value
+// the position will be worth, and what that means in dollars and percent
+// against the cost. "Stop loss em US$ 59,15" read like a loss of $59; it is
+// the value at which I sell, which is a loss of $19.72.
 function exitChips(p, tp) {
+  const cost = p.cost_usd || 0;
+  const vs = (value) => (cost > 0 ? ` (${fmt.signed(value - cost)} · ${fmt.pct(((value - cost) / cost) * 100)})` : '');
   const chips = [];
   if (p.exit_mode === 'trailing') {
     const t = p.trail;
     if (!t) chips.push('<span class="chip">trailing</span>');
-    else if (t.armed) chips.push(`<span class="chip gain">trailing armado · pico ${fmt.usd(t.peak_value)} · vende em ${fmt.usd(t.stop_value)}</span>`);
-    else chips.push(`<span class="chip info">trailing arma em ${fmt.usd(t.arm_value)} (+${esc(tp)}%)</span>`);
-  } else if (tp > 0 && p.cost_usd) {
-    chips.push(`<span class="chip gain">stop win em ${fmt.usd(p.cost_usd * (1 + tp / 100))} (+${esc(tp)}%)</span>`);
+    else if (t.armed) chips.push(`<span class="chip gain">trailing armado · pico ${fmt.usd(t.peak_value)} · vende com valor de ${fmt.usd(t.stop_value)}${vs(t.stop_value)}</span>`);
+    else chips.push(`<span class="chip info">trailing arma com valor de ${fmt.usd(t.arm_value)}${vs(t.arm_value)}</span>`);
+  } else if (tp > 0 && cost > 0) {
+    const at = cost * (1 + tp / 100);
+    chips.push(`<span class="chip gain">stop win: vende com valor de ${fmt.usd(at)}${vs(at)}</span>`);
   }
-  chips.push(p.stop_value ? `<span class="chip loss">stop loss em ${fmt.usd(p.stop_value)}</span>` : '<span class="chip warn">sem stop loss</span>');
+  chips.push(p.stop_value ? `<span class="chip loss">stop loss: vende com valor de ${fmt.usd(p.stop_value)}${vs(p.stop_value)}</span>` : '<span class="chip warn">sem stop loss</span>');
   return chips.join(' ');
 }
 
