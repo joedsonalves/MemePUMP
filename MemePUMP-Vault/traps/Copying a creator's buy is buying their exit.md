@@ -32,11 +32,26 @@ The problem is what kind of buy it was.
   coin, adds, and sells everything in about a minute. Our +10% can beat its
   exit (Provo, in 8 s) or miss it (OpenToEsex, held after xanse sold).
 
+## The creator the feed names can be a decoy (found the same afternoon)
+
+The first version of the gate compared the feed's creator with the trader.
+Gladey's next launches — Chip, BBC, two Fatass — went straight past it: the
+feed named a different creator each time (`5vmMZ5…`, `5KXD8B…`, `81BfKZ…`,
+`8mSJ5w…`), and none of those addresses is even an account in the creation
+transaction, which Gladey signed (`CreateV2 + Buy`). pump.fun's `CreateV2`
+takes the creator as an argument, so a launcher can name a throwaway.
+
+The rule is now structural: **a buy in the same moment the coin was born is
+a launch buy** (within two seconds of the coin's creation time, since trades
+are stamped in whole seconds). Replayed on every signal recorded with a
+birth time, it catches all four of Gladey's launches and none of the other
+buys (xanse at 529 s, MattFws at 7,543 s).
+
 ## What changed
 
-- **A creator's buy is never copied** (`SKIP_CREATOR_BUYS`, on by default):
-  the feed carries the coin's creator, and when it is the trader the signal
-  is skipped with the reason `alvo é o criador da moeda`.
+- **A launch buy is never copied** (`SKIP_CREATOR_BUYS`, on by default):
+  when the declared creator is the trader, or the buy lands in the second
+  the coin was born, the signal is skipped with that reason.
 - Every signal now stores the coin's creator and creation time, so the next
   question — how young is too young? — can be answered from data.
 - A 25% stop loss, on my decision, so one sniper's exit cannot hold the
