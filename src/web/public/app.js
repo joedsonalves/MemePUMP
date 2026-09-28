@@ -387,6 +387,144 @@ function renderTargets() {
   );
 }
 
+// ── P&L calendar ──────────────────────────────────────────────────────
+
+// The month on screen and what the server said about it. The mode follows
+// the bot's until I pick one in the card. I read the month again when a
+// trade closes (the signature changes) or when I move to another month.
+const cal = { year: 0, month: 0, mode: '', data: null, sig: '' };
+const pad2 = (n) => String(n).padStart(2, '0');
+const calMode = () => cal.mode || S.mode;
+const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+// Today in my trading time zone, the one the server groups the days by.
+function tzToday() {
+  const p = {};
+  try {
+    for (const x of new Intl.DateTimeFormat('en-US', { timeZone: S.settings.values.TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())) p[x.type] = x.value;
+  } catch {
+    const n = new Date();
+    Object.assign(p, { year: String(n.getFullYear()), month: pad2(n.getMonth() + 1), day: pad2(n.getDate()) });
+  }
+  return { year: Number(p.year), month: Number(p.month), key: `${p.year}-${p.month}-${p.day}` };
+}
+
+function calToday() {
+  const t = tzToday();
+  cal.year = t.year;
+  cal.month = t.month;
+}
+
+async function loadCalendar() {
+  if (!cal.year) calToday();
+  const want = `${cal.year}-${cal.month}-${calMode()}`;
+  try {
+    const j = await (await fetch(`/api/calendar?year=${cal.year}&month=${cal.month}&mode=${calMode()}`)).json();
+    // A reply for a month I already left is dropped.
+    if (j.ok && want === `${cal.year}-${cal.month}-${calMode()}`) {
+      cal.data = j;
+      renderCalendar();
+    }
+  } catch {
+    cal.sig = ''; // the next state update tries again
+  }
+}
+
+// A phone has room for about four characters per day, so each cell also
+// carries a short form (whole dollars, wins/losses as 7/15) that the
+// stylesheet swaps in on narrow screens.
+function calShort(n) {
+  const a = Math.abs(n);
+  const s = a >= 1000 ? (a / 1000).toFixed(1).replace('.', ',') + 'k' : String(Math.round(a));
+  return (s === '0' ? '' : n > 0 ? '+' : n < 0 ? '−' : '') + s;
+}
+
+function calDay(n, d, isToday) {
+  const cls = !d ? 'idle' : d.pnlUsd > 0 ? 'gain' : d.pnlUsd < 0 ? 'loss' : '';
+  const tip = d ? `Melhor operação ${fmt.signed(d.bestUsd)} · pior ${fmt.signed(d.worstUsd)} · investido no dia ${fmt.usd(d.costUsd)}` : '';
+  const body = d
+    ? `<div class="cal-pnl"><span class="long">${fmt.signed(d.pnlUsd)}</span><span class="short">${calShort(d.pnlUsd)}</span></div>
+       <div class="cal-wl"><span class="long"><span class="gain">${d.wins} ${d.wins === 1 ? 'win' : 'wins'}</span> · <span class="loss">${d.losses} loss</span></span><span class="short"><span class="gain">${d.wins}</span>/<span class="loss">${d.losses}</span></span></div>
+       <div class="cal-sub">${d.trades} ${d.trades === 1 ? 'operação' : 'operações'} · ${Math.round((d.wins / d.trades) * 100)}%</div>`
+    : '';
+  return `<div class="cal-day ${cls}${isToday ? ' today' : ''}"${tip ? ` title="${esc(tip)}"` : ''}><div class="cal-n">${n}</div>${body}</div>`;
+}
+
+function calSummary(t) {
+  if (!t) return '<span class="muted">Carregando…</span>';
+  if (!t.trades) return '<span class="muted">Nenhuma operação fechada neste mês.</span>';
+  const day = (k) => Number(k.slice(8));
+  const parts = [
+    `Mês <b class="${t.pnlUsd > 0 ? 'gain' : t.pnlUsd < 0 ? 'loss' : ''}">${fmt.signed(t.pnlUsd)}</b>`,
+    `${t.trades} ${t.trades === 1 ? 'operação' : 'operações'}`,
+    `<span class="gain">${t.wins} ${t.wins === 1 ? 'win' : 'wins'}</span> / <span class="loss">${t.losses} loss</span> (${Math.round(t.winRatePct)}% de acerto)`,
+    `${t.greenDays} ${t.greenDays === 1 ? 'dia verde' : 'dias verdes'} · ${t.redDays} ${t.redDays === 1 ? 'dia vermelho' : 'dias vermelhos'}`,
+  ];
+  if (t.bestDay && t.bestDay.pnlUsd > 0) parts.push(`melhor dia ${day(t.bestDay.day)} (${fmt.signed(t.bestDay.pnlUsd)})`);
+  if (t.worstDay && t.worstDay.pnlUsd < 0) parts.push(`pior dia ${day(t.worstDay.day)} (${fmt.signed(t.worstDay.pnlUsd)})`);
+  return parts.join(' · ');
+}
+
+// The controls are built once; the title, the years, the grid and the
+// summary change with the month.
+function renderCalendar() {
+  if (!cal.year) calToday();
+  skeleton(
+    '#card-calendar',
+    `<div class="cal-bar">
+      <button class="icon-btn" type="button" data-action="cal-prev" aria-label="Mês anterior" title="Mês anterior">‹</button>
+      <b id="cal-title"></b>
+      <select id="cal-year" aria-label="Ano"></select>
+      <button class="icon-btn" type="button" data-action="cal-next" aria-label="Próximo mês" title="Próximo mês">›</button>
+      <button class="btn small" type="button" data-action="cal-today">Hoje</button>
+      <span style="flex:1"></span>
+      <select id="cal-mode" aria-label="Modo"><option value="paper">Papel</option><option value="live">Real</option><option value="all">Papel + real</option></select>
+    </div>
+    <div id="cal-summary" class="cal-summary"></div>
+    <div class="cal-grid" id="cal-grid"></div>`,
+  );
+  const name = new Date(Date.UTC(cal.year, cal.month - 1, 15)).toLocaleDateString('pt-BR', { month: 'long', timeZone: 'UTC' });
+  $('#cal-title').textContent = name.charAt(0).toUpperCase() + name.slice(1);
+  const years = [...new Set([...(cal.data?.years ?? []), cal.year])].sort((a, b) => a - b);
+  setHTML($('#cal-year'), years.map((y) => `<option value="${y}">${y}</option>`).join(''));
+  $('#cal-year').value = String(cal.year);
+  $('#cal-mode').value = calMode();
+
+  const fresh = cal.data && cal.data.year === cal.year && cal.data.month === cal.month && cal.data.mode === calMode() ? cal.data : null;
+  const byDay = new Map((fresh?.days ?? []).map((d) => [d.day, d]));
+  const today = tzToday().key;
+  let cells = WEEKDAYS.map((d) => `<div class="cal-head">${d}</div>`).join('');
+  const offset = new Date(Date.UTC(cal.year, cal.month - 1, 1)).getUTCDay();
+  for (let i = 0; i < offset; i++) cells += '<div class="cal-day blank"></div>';
+  const days = new Date(Date.UTC(cal.year, cal.month, 0)).getUTCDate();
+  for (let n = 1; n <= days; n++) {
+    const key = `${cal.year}-${pad2(cal.month)}-${pad2(n)}`;
+    cells += calDay(n, byDay.get(key), key === today);
+  }
+  setHTML($('#cal-grid'), cells);
+  setHTML($('#cal-summary'), calSummary(fresh?.totals));
+}
+
+function calGo(year, month) {
+  cal.year = year;
+  cal.month = month;
+  renderCalendar();
+  void loadCalendar();
+}
+
+function calMove(delta) {
+  const i = cal.year * 12 + (cal.month - 1) + delta;
+  calGo(Math.floor(i / 12), (i % 12) + 1);
+}
+
+// A closed trade moves today's numbers and the top of the history; either
+// one changing means the month on screen may be stale.
+function calSignature() {
+  const h = S.history[0];
+  const t = S.bank.today;
+  return [calMode(), h?.id, h?.status, h?.pnl_usd, t.trades, t.pnlUsd].join('|');
+}
+
 // ── triage ────────────────────────────────────────────────────────────
 
 const VERDICT = {
@@ -670,6 +808,12 @@ const ACTIONS = {
     if (ok) await act(() => post('/api/triage'), 'Triagem iniciada — acompanhe no card Triagem');
   },
   mode: modeDialog,
+  'cal-prev': () => calMove(-1),
+  'cal-next': () => calMove(1),
+  'cal-today': () => {
+    const t = tzToday();
+    calGo(t.year, t.month);
+  },
   'target-add': () => act(() => post('/api/targets/add', { address: $('#add-addr')?.value || '' }), 'Carteira adicionada'),
   'target-pause': (el) => act(() => post('/api/targets/pause', { id: Number(el.dataset.id), paused: el.dataset.paused === '1' })),
   'target-remove': async (el) => {
@@ -691,6 +835,12 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.matches?.('#card-settings [data-key]')) saveSetting(el);
+  else if (el.id === 'cal-year') calGo(Number(el.value), cal.month);
+  else if (el.id === 'cal-mode') {
+    cal.mode = el.value;
+    renderCalendar();
+    void loadCalendar();
+  }
 });
 
 $('#btn-pause').addEventListener('click', () => S && act(() => post('/api/pause', { paused: !S.paused })));
@@ -712,6 +862,12 @@ function render() {
   renderTriage();
   renderSignals();
   renderHistory();
+  renderCalendar();
+  const sig = calSignature();
+  if (sig !== cal.sig) {
+    cal.sig = sig;
+    void loadCalendar();
+  }
   renderHealth();
   renderSettingsValues();
   if (!logBuilt) {
