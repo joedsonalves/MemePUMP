@@ -130,6 +130,49 @@ test('my button sells at once, and a closed position above the ceiling sweeps do
   assert.ok(bank.state().phantom_usd > 0);
 });
 
+test('trailing, end to end: +12% arms without selling, and a fall of 10% of the stake from the peak sells', async () => {
+  const { engine, positions } = setup({ EXIT_MODE: 'trailing', TAKE_PROFIT_PCT: 10, TRAIL_PCT: 10 });
+  engine.ingestSolana(...wire(A, 'buy', 120, 0.000005));
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.000005)), 30);
+  await until(() => positions.current()?.status === 'open');
+  const p = positions.current()!;
+  const value = (price: number) => (p.tokens ?? 0) * price;
+  // +12.6% of value over the $100 cost: armed, not sold.
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.0000057));
+  assert.equal(positions.current()?.status, 'open');
+  assert.equal(engine.positionView()?.trail?.armed, true);
+  // A run to a peak worth ~$197.
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.00001));
+  const stopAt = value(0.00001) - 10;
+  assert.ok(Math.abs((engine.positionView()?.trail?.stop_value ?? 0) - stopAt) < 1e-6, 'the stop sits $10 under the peak');
+  // $1 short of the stop: still open.
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, (stopAt + 1) / (p.tokens ?? 1)));
+  assert.equal(positions.current()?.status, 'open');
+  // At the stop: the trailing sells.
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, stopAt / (p.tokens ?? 1)));
+  await until(() => positions.current()?.status === 'closing');
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'buy', 3, stopAt / (p.tokens ?? 1))), 30);
+  await until(() => positions.current() === undefined);
+  const closed = positions.get(p.id)!;
+  assert.equal(closed.exit_reason, 'trail');
+  assert.ok((closed.pnl_usd ?? 0) > 80, `a trailing exit near the peak keeps most of the run (pnl ${closed.pnl_usd})`);
+  assert.ok((closed.peak_price_usd ?? 0) >= 0.00001, 'the peak was written to the position');
+});
+
+test('the 25% stop sells a copy that collapses, which the first morning did not have', async () => {
+  const { engine, positions } = setup();
+  engine.ingestSolana(...wire(A, 'buy', 120, 0.000005));
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.000005)), 30);
+  await until(() => positions.current()?.status === 'open');
+  engine.ingestSolana(...wire(STRANGER, 'sell', 3, 0.0000038));
+  assert.equal(positions.current()?.status, 'open', '−24% holds');
+  engine.ingestSolana(...wire(STRANGER, 'sell', 3, 0.0000037));
+  await until(() => positions.current()?.status === 'closing');
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'sell', 3, 0.0000037)), 30);
+  await until(() => positions.current() === undefined);
+  assert.equal(positions.history(1)[0]?.exit_reason, 'sl');
+});
+
 test('pausing stops entries and records why', () => {
   const { engine, store } = setup();
   engine.setPaused(true);
