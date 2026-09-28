@@ -75,6 +75,7 @@ test('the instruction carries my numbers, my latency and the exit mode', () => {
   assert.match(tp, /take profit de \+10%/);
   assert.match(tp, /−25%/);
   assert.match(tp, /até 20 endereços/);
+  assert.match(tp, /teto, não uma cota/, 'the model is told never to pad the list');
   const tr = buildInstruction(20, { minBuyUsd: 50, takeProfitPct: 10, stopLossPct: 25, exitMode: 'trailing', trailPct: 10 });
   assert.match(tr, /trailing em \+10%.*10% do aporte/);
 });
