@@ -31,13 +31,22 @@ and sell everything at +10% (**Venda rápida 100%**). The product is
 Ports on this machine: MemeOmega 8500 · MemeSol 8600 · Memetic 8700 ·
 **MemePUMP 8800**. Port 9222 is taken by something else — do not use it.
 
-## Status on 2026-09-28
+## Status on 2026-09-28 (afternoon)
 
 - Paper running since 07:09 São Paulo on list #1 (top 40, daily, combined).
-- First hour: 3 copies — +$26.88, +$246.79 (an EVM coin that tripled while
-  I had the bot stopped), and OpenToEsex at −55%, holding the bankroll.
-  Details in [[The first paper hour]].
-- 58 pull requests merged, 101 tests, all offline, under two seconds.
+- Exits: **stop loss 25%**, profit exit **stop win +10%** (the **trailing**
+  mode is one setting away), time limit off —
+  [[ADR 007 - A 25% stop, and a trailing measured on the stake]].
+- **A creator's own launch buy is never copied** (`SKIP_CREATOR_BUYS`):
+  three of the first seven copies were Gladey's dev buys —
+  [[Copying a creator's buy is buying their exit]].
+- The morning's paper trades: Provo +$26.88, 0x73bd +$246.79 (tripled while I
+  had stopped the bot), OpenToEsex −$230.34, SCAR −$45.79, Community +$15.33,
+  Bob −$34.01, and Heist open. Every copied buy was a real, signed buy.
+- The copied targets so far are only three: **xanse** (a sniper that exits
+  within about a minute), **Gladey** (a launcher; now filtered) and
+  **gr3gor14n**. The rest of the forty have not bought ≥ $50 yet.
+- 72 pull requests merged, 114 tests, all offline, about a second.
 - The pump.fun wallet holds $0, so live cannot trade yet.
 
 ## Where the data comes from
@@ -52,8 +61,12 @@ Ports on this machine: MemeOmega 8500 · MemeSol 8600 · Memetic 8700 ·
 
 ## Open
 
-- **The stop.** With `STOP_LOSS_PCT` and `MAX_HOLD_MIN` off, one bad copy
-  freezes the strategy. Decide from paper data.
+- **Which targets are worth copying.** The daily board ranks by P&L, and a
+  launcher or a one-minute sniper can top it. Pausing xanse, turning the
+  triage on, or sorting by *realized* are the levers; decide from paper data.
+- **How young is too young.** Signals now record the coin's creation time;
+  measure the result by coin age at the target's buy before adding a gate.
+- Trailing vs stop win: run both in paper and compare.
 - Going live: fund the wallet, run the panel test on the dashboard, flip the
   switch (it asks to confirm).
 - Real sweeps to Phantom: automate **Retirar** only after a live week.

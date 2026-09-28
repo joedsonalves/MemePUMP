@@ -23,6 +23,7 @@ does not transfer between them without checking.**
 - [[ADR 004 - One position, the whole bankroll]]
 - [[ADR 005 - Paper first, sweeps simulated]]
 - [[ADR 006 - A live sweep waits for me]]
+- [[ADR 007 - A 25% stop, and a trailing measured on the stake]]
 
 ## Measurements
 
@@ -46,6 +47,8 @@ does not transfer between them without checking.**
 - [[The lite feed drops a sixth of the trades]]
 - [[The MAX button is Max in the page]]
 - [[The cross-chain panel speaks the site's language]]
+- [[Copying a creator's buy is buying their exit]]
+- [[pump.fun's activity misreads the V2 instructions]]
 
 ## Prompts
 
