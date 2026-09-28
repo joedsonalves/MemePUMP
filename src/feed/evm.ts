@@ -34,6 +34,7 @@ interface EvmPayload {
     base_address?: string;
     user_address?: string;
     trader_address?: string;
+    creator_address?: string;
     base_amount?: string | number;
     amount_usd?: string | number;
     price_usd?: string | number;
@@ -83,5 +84,6 @@ export function parseEvmTrade(raw: string): Trade | null {
     program: (t.protocol ?? 'evm').toLowerCase(),
     symbol: j.symbol ?? '',
     name: j.name ?? '',
+    creator: (t.creator_address ?? '').toLowerCase(),
   };
 }

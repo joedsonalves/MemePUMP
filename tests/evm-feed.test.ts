@@ -48,6 +48,11 @@ test('user_address wins over trader_address when both are present', () => {
   assert.equal(parseEvmTrade(message({ user_address: other }))?.trader, other);
 });
 
+test('an EVM creator address, when the feed has one, comes through lowercased', () => {
+  assert.equal(parseEvmTrade(message({ creator_address: USER }))?.creator, USER.toLowerCase());
+  assert.equal(parseEvmTrade(message())?.creator, '');
+});
+
 test('the peek finds the traders in lowercase without parsing', () => {
   assert.deepEqual(peekEvmTraders(message()), [USER.toLowerCase()]);
 });
