@@ -59,8 +59,12 @@ export function parseEvmTrade(raw: string): Trade | null {
   const tx = j.identity?.tx_hash;
   const at = j.block_timestamp ? Date.parse(j.block_timestamp) : NaN;
   if (!side || !EVM_ADDRESS.test(trader) || !EVM_ADDRESS.test(mint) || !tx || !j.chain_id || !Number.isFinite(at)) return null;
-  const amountUsd = toNumber(t.amount_usd);
   const priceUsd = toNumber(t.price_usd);
+  const tokens = toNumber(t.base_amount);
+  // Base trades came without amount_usd on 2026-09-27; the token amount
+  // (already in whole tokens) times its USD price is the same number.
+  let amountUsd = toNumber(t.amount_usd);
+  if (!Number.isFinite(amountUsd)) amountUsd = tokens * priceUsd;
   if (!Number.isFinite(amountUsd) || !Number.isFinite(priceUsd)) return null;
   const gas = toNumber(t.fees?.tx_fee_usd);
   return {
@@ -72,7 +76,7 @@ export function parseEvmTrade(raw: string): Trade | null {
     mint,
     amountUsd,
     priceUsd,
-    tokens: toNumber(t.base_amount),
+    tokens,
     marketCapUsd: toNumber(t.market_cap_usd),
     // On EVM the feed reports gas, not the pool's fee.
     feeUsd: Number.isFinite(gas) ? gas : 0,

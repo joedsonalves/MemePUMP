@@ -58,10 +58,21 @@ test('the subject gives the chain and the token', () => {
   assert.equal(tokenFromSubject('something.else.eip155:1.0xabc'), null);
 });
 
+test('a Base buy without amount_usd is valued from the token amount and price, not dropped', () => {
+  // Seen live on eip155:8453: user_address, base_amount and price_usd, but no amount_usd.
+  const raw = message({ amount_usd: undefined, user_address: USER, trader_address: undefined, base_amount: '2000', price_usd: '0.025' }, { chain_id: 'eip155:8453' });
+  const t = parseEvmTrade(raw);
+  assert.ok(t, 'a real buy must not vanish because one field is missing');
+  assert.equal(t.chain, 'eip155:8453');
+  assert.equal(t.amountUsd, 50);
+});
+
 test('a message that is not a clean buy or sell is null', () => {
   assert.equal(parseEvmTrade(message({ type: 'TRANSFER' })), null);
   assert.equal(parseEvmTrade(message({ trader_address: 'nobody' })), null);
   assert.equal(parseEvmTrade(message({}, { identity: {} })), null);
-  assert.equal(parseEvmTrade(message({ amount_usd: 'lots' })), null);
+  assert.equal(parseEvmTrade(message({ amount_usd: 'lots', price_usd: 'free' })), null);
+  // Seen live: a creation event with a creator but no trader, worth ~$0.
+  assert.equal(parseEvmTrade(message({ trader_address: undefined, creator_address: USER, amount_usd: '0.0000000000002' })), null);
   assert.equal(parseEvmTrade('{'), null);
 });
