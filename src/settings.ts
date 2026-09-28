@@ -141,7 +141,7 @@ export const FIELDS: FieldDef[] = [
   { key: 'PHANTOM_ADDRESS', group: 'banca', type: 'string', label: 'Carteira Phantom', help: 'Endereço de destino dos resgates. Por enquanto os resgates são simulados.' },
 
   { key: 'NAV_MODE', group: 'execucao', type: 'enum', label: 'Como abrir a moeda', help: 'Direto pelo endereço (mais rápido) ou pelo perfil do alvo → Aberto → Recente.', options: [{ value: 'direct', label: 'Direto' }, { value: 'profile', label: 'Pelo perfil do alvo' }] },
-  { key: 'VERIFY_ON_PROFILE', group: 'execucao', type: 'boolean', label: 'Conferir no perfil do alvo', help: 'Antes de comprar, confiro na Atividade do alvo que foi COMPRA (não recebimento). Custa uma consulta.' },
+  { key: 'VERIFY_ON_PROFILE', group: 'execucao', type: 'boolean', label: 'Conferir no perfil do alvo', help: 'Antes de comprar, confiro na Atividade do alvo que foi COMPRA. Cuidado: a Atividade do pump.fun mostra as compras BuyV2 como transferência, então isto recusa compras reais. Deixe desligado; o feed já distingue compra de transferência.' },
   { key: 'PAPER_USES_BROWSER', group: 'execucao', type: 'boolean', label: 'Papel usa o navegador', help: 'Em papel, abro a moeda e aperto MAX de verdade, parando antes de comprar.' },
   { key: 'PAPER_IMPACT_PCT', group: 'execucao', type: 'number', min: 0, max: 50, step: 0.1, label: 'Impacto simulado no papel (%)', help: 'Quanto a minha própria ordem mexe no preço, na entrada e na saída simuladas.' },
   { key: 'CONFIRM_TIMEOUT_SEC', group: 'execucao', type: 'number', min: 5, max: 600, step: 1, label: 'Espera pela confirmação (s)', help: 'Quanto espero a minha compra/venda aparecer no feed ou no aviso do site.' },
