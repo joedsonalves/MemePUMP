@@ -5,10 +5,11 @@ import type { SettingsValues } from './settings.ts';
 import type { Store } from './store.ts';
 
 export type PositionStatus = 'opening' | 'open' | 'closing' | 'closed' | 'failed';
-export type ExitReason = 'tp' | 'sl' | 'time' | 'manual' | 'target_sold';
+export type ExitReason = 'tp' | 'trail' | 'sl' | 'time' | 'manual' | 'target_sold';
 
 export const EXIT_LABELS: Record<ExitReason, string> = {
   tp: 'take profit',
+  trail: 'trailing stop',
   sl: 'stop loss',
   time: 'tempo máximo',
   manual: 'venda manual',
@@ -59,20 +60,57 @@ export function pnlPct(p: Pick<PositionRow, 'tokens' | 'cost_usd'>, priceUsd: nu
   return cost > 0 ? ((valueUsd(p, priceUsd) - cost) / cost) * 100 : 0;
 }
 
-// The automatic exits. Each rule is off at 0. The manual sell and the
-// target-sold exit do not come through here: they are orders, not readings.
+type ExitSettings = Pick<SettingsValues, 'TAKE_PROFIT_PCT' | 'STOP_LOSS_PCT' | 'MAX_HOLD_MIN' | 'EXIT_MODE' | 'TRAIL_PCT'>;
+
+export interface TrailState {
+  armed: boolean;
+  // The value that arms the trailing (cost × (1 + take profit)).
+  armValueUsd: number;
+  peakValueUsd: number;
+  // Sell when the value falls to this: the peak minus a fixed number of
+  // dollars, TRAIL_PCT of what I put in.
+  stopValueUsd: number;
+}
+
+// My trailing is measured on the stake, not on the peak: with $100 in and
+// 10%, the distance is always $10. Reaching $110 arms it without selling;
+// from a peak of $1,000 it sells at $990.
+export function trailState(p: Pick<PositionRow, 'tokens' | 'cost_usd'>, priceUsd: number, peakPriceUsd: number, s: ExitSettings): TrailState {
+  const cost = p.cost_usd ?? 0;
+  const peakValue = valueUsd(p, Math.max(peakPriceUsd || 0, priceUsd || 0));
+  const armValue = cost * (1 + s.TAKE_PROFIT_PCT / 100);
+  return {
+    armed: s.TAKE_PROFIT_PCT > 0 ? peakValue >= armValue - cost * 1e-9 : true,
+    armValueUsd: armValue,
+    peakValueUsd: peakValue,
+    stopValueUsd: peakValue - cost * (s.TRAIL_PCT / 100),
+  };
+}
+
+// The automatic exits, in precedence order: the stop loss, then the profit
+// exit of the chosen mode, then the time limit. Each rule is off at 0. The
+// manual sell and the target-sold exit do not come through here: they are
+// orders, not readings. Boundaries are inclusive, with a hair of tolerance so
+// floating point never makes $990 miss a $990 stop.
 export function evaluateExit(
   p: Pick<PositionRow, 'tokens' | 'cost_usd' | 'opened_at'>,
   priceUsd: number,
   now: number,
-  s: Pick<SettingsValues, 'TAKE_PROFIT_PCT' | 'STOP_LOSS_PCT' | 'MAX_HOLD_MIN'>,
+  s: ExitSettings,
+  peakPriceUsd: number = priceUsd,
 ): ExitCall | null {
   const cost = p.cost_usd ?? 0;
   if (!(cost > 0) || !(priceUsd > 0) || !((p.tokens ?? 0) > 0)) return null;
+  const eps = cost * 1e-9;
   const value = valueUsd(p, priceUsd);
   const pct = ((value - cost) / cost) * 100;
-  if (s.TAKE_PROFIT_PCT > 0 && pct >= s.TAKE_PROFIT_PCT) return { reason: 'tp', valueUsd: value, pnlPct: pct };
-  if (s.STOP_LOSS_PCT > 0 && pct <= -s.STOP_LOSS_PCT) return { reason: 'sl', valueUsd: value, pnlPct: pct };
+  if (s.STOP_LOSS_PCT > 0 && value <= cost * (1 - s.STOP_LOSS_PCT / 100) + eps) return { reason: 'sl', valueUsd: value, pnlPct: pct };
+  if (s.EXIT_MODE === 'trailing') {
+    const t = trailState(p, priceUsd, peakPriceUsd, s);
+    if (s.TRAIL_PCT > 0 && t.armed && value <= t.stopValueUsd + eps) return { reason: 'trail', valueUsd: value, pnlPct: pct };
+  } else if (s.TAKE_PROFIT_PCT > 0 && value >= cost * (1 + s.TAKE_PROFIT_PCT / 100) - eps) {
+    return { reason: 'tp', valueUsd: value, pnlPct: pct };
+  }
   if (s.MAX_HOLD_MIN > 0 && now - p.opened_at >= s.MAX_HOLD_MIN * 60_000) return { reason: 'time', valueUsd: value, pnlPct: pct };
   return null;
 }

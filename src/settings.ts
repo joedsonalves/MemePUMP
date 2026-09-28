@@ -8,6 +8,8 @@ export interface SettingsValues {
   MODE: 'paper' | 'live';
   MIN_TARGET_BUY_USD: number;
   TAKE_PROFIT_PCT: number;
+  EXIT_MODE: 'tp' | 'trailing';
+  TRAIL_PCT: number;
   STOP_LOSS_PCT: number;
   MAX_HOLD_MIN: number;
   EXIT_ON_TARGET_SELL: boolean;
@@ -47,7 +49,11 @@ export const DEFAULTS: SettingsValues = {
   MODE: 'paper',
   MIN_TARGET_BUY_USD: 50,
   TAKE_PROFIT_PCT: 10,
-  STOP_LOSS_PCT: 0,
+  EXIT_MODE: 'tp',
+  TRAIL_PCT: 10,
+  // I set the stop at 25% on 2026-09-28, after one copy held the whole
+  // bankroll at −62% with nothing to take it out.
+  STOP_LOSS_PCT: 25,
   MAX_HOLD_MIN: 0,
   EXIT_ON_TARGET_SELL: false,
   SKIP_CREATOR_BUYS: true,
@@ -116,8 +122,10 @@ const MODEL_NAME = /^[a-z0-9][a-z0-9.\-_[\]]{1,80}$/i;
 export const FIELDS: FieldDef[] = [
   { key: 'MODE', group: 'estrategia', type: 'enum', guarded: true, label: 'Modo', help: 'Papel roda tudo e para antes do clique de compra/venda. Real clica de verdade.', options: [{ value: 'paper', label: 'Papel' }, { value: 'live', label: 'Real' }] },
   { key: 'MIN_TARGET_BUY_USD', group: 'estrategia', type: 'number', min: 0, max: 1_000_000, step: 5, zeroOff: true, label: 'Compra mínima do alvo (US$)', help: 'Só copio compras do alvo a partir deste valor. 0 = qualquer valor.' },
-  { key: 'TAKE_PROFIT_PCT', group: 'estrategia', type: 'number', min: 0, max: 10_000, step: 0.5, zeroOff: true, label: 'Take profit (%)', help: 'Vendo 100% quando o valor da posição passa o custo nesta porcentagem. 0 = sem take profit.' },
-  { key: 'STOP_LOSS_PCT', group: 'estrategia', type: 'number', min: 0, max: 100, step: 0.5, zeroOff: true, label: 'Stop loss (%)', help: 'Vendo 100% se o valor cair esta porcentagem abaixo do custo. 0 = desligado.' },
+  { key: 'EXIT_MODE', group: 'estrategia', type: 'enum', label: 'Saída no lucro', help: 'Stop win: vendo 100% ao atingir o take profit. Trailing: atingir o take profit não vende — arma o trailing, que segue o pico.', options: [{ value: 'tp', label: 'Stop win' }, { value: 'trailing', label: 'Trailing stop' }] },
+  { key: 'TAKE_PROFIT_PCT', group: 'estrategia', type: 'number', min: 0, max: 10_000, step: 0.5, zeroOff: true, label: 'Take profit (%)', help: 'Stop win: vendo 100% quando o valor passa o custo nesta porcentagem. Trailing: é o lucro que arma o trailing (0 = armado desde a entrada).' },
+  { key: 'TRAIL_PCT', group: 'estrategia', type: 'number', min: 0, max: 1000, step: 0.5, zeroOff: true, label: 'Distância do trailing (% do aporte)', help: 'Medida em dólares sobre o valor investido, não sobre o pico: com US$ 100 e 10%, vendo quando o valor cai US$ 10 a partir do pico — de 1.000 para 990. 0 = sem trailing.' },
+  { key: 'STOP_LOSS_PCT', group: 'estrategia', type: 'number', min: 0, max: 100, step: 0.5, zeroOff: true, label: 'Stop loss (%)', help: 'Vendo 100% se o valor cair esta porcentagem abaixo do custo, nos dois modos. 0 = desligado.' },
   { key: 'MAX_HOLD_MIN', group: 'estrategia', type: 'number', min: 0, max: 100_000, step: 1, zeroOff: true, label: 'Tempo máximo na posição (min)', help: 'Vendo 100% depois deste tempo. 0 = desligado.' },
   { key: 'EXIT_ON_TARGET_SELL', group: 'estrategia', type: 'boolean', label: 'Sair quando o alvo vender', help: 'Se o alvo que eu copiei vender a mesma moeda, vendo 100% também.' },
   { key: 'SKIP_CREATOR_BUYS', group: 'estrategia', type: 'boolean', label: 'Ignorar compra do criador da moeda', help: 'Não copio quando o alvo é quem criou a moeda: é a compra do dev no lançamento, e ele costuma vender em segundos em cima de quem copia.' },

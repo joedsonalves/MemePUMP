@@ -12,7 +12,10 @@ test('an empty database starts with my numbers: paper, $50 minimum, +10%, $100 b
   assert.equal(s.get('SWEEP_CEILING_USD'), 800);
   assert.equal(s.get('TRACK_SIZE'), 40);
   assert.equal(s.get('ENTRIES_PER_COIN_PER_DAY'), 1);
-  assert.equal(s.get('STOP_LOSS_PCT'), 0, 'the stop starts off');
+  assert.equal(s.get('STOP_LOSS_PCT'), 25, 'the stop I chose on 2026-09-28');
+  assert.equal(s.get('EXIT_MODE'), 'tp', 'stop win until I choose trailing');
+  assert.equal(s.get('TRAIL_PCT'), 10);
+  assert.equal(s.get('SKIP_CREATOR_BUYS'), true);
 });
 
 test('a saved setting survives a restart', () => {
