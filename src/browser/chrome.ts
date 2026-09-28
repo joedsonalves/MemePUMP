@@ -81,6 +81,9 @@ export class BotBrowser {
             '--disable-background-timer-throttling',
             '--disable-backgrounding-occluded-windows',
             '--disable-renderer-backgrounding',
+            // Below ~1400px pump.fun switches to its phone layout and the
+            // trade panel I click moves into a drawer.
+            '--window-size=1600,1000',
             `${PUMP_ORIGIN}/`,
           ],
           { detached: true, stdio: 'ignore' },
@@ -108,12 +111,29 @@ export class BotBrowser {
       this.page = page;
       this.info.status = 'connected';
       this.info.lastError = '';
+      await this.ensureDesktopSize(page);
       await this.refreshLogin().catch(() => {});
       return page;
     } catch (e) {
       this.info.status = 'error';
       this.info.lastError = (e as Error).message;
       throw e;
+    }
+  }
+
+  // A Chrome that was already open keeps its old size, so I fix it on every
+  // attach: the desktop layout is the one whose panel I know how to click.
+  private async ensureDesktopSize(page: Page): Promise<void> {
+    try {
+      const cdp = await page.context().newCDPSession(page);
+      const { windowId, bounds } = (await cdp.send('Browser.getWindowForTarget')) as { windowId: number; bounds: { width?: number; height?: number } };
+      if ((bounds.width ?? 0) < 1400 || (bounds.height ?? 0) < 850) {
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: 1600, height: 1000 } });
+      }
+      await cdp.detach();
+    } catch {
+      // Not fatal: the health check will say so if the panel is not usable.
     }
   }
 
