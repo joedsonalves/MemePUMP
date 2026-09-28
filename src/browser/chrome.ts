@@ -114,6 +114,7 @@ export class BotBrowser {
       this.info.status = 'connected';
       this.info.lastError = '';
       await this.ensureDesktopSize(page);
+      await this.ensureEnglish(page);
       await this.refreshLogin().catch(() => {});
       return page;
     } catch (e) {
@@ -136,6 +137,22 @@ export class BotBrowser {
       await cdp.detach();
     } catch {
       // Not fatal: the health check will say so if the panel is not usable.
+    }
+  }
+
+  // The bot's Chrome shows pump.fun in English. The Solana panel hard-codes
+  // English anyway, but the cross-chain panel translates everything — "Máx",
+  // "Digite um valor" — and one language is easier to read reliably than two.
+  // Only this profile's cookie changes; my own browser keeps Portuguese.
+  private async ensureEnglish(page: Page): Promise<void> {
+    try {
+      const ctx = page.context();
+      const current = (await ctx.cookies(PUMP_ORIGIN)).find((c) => c.name === 'pump_locale');
+      if (current?.value === 'en') return;
+      await ctx.addCookies([{ name: 'pump_locale', value: 'en', url: `${PUMP_ORIGIN}/`, expires: Math.floor(Date.now() / 1000) + 365 * 86400, sameSite: 'Lax' }]);
+      if (page.url().startsWith(PUMP_ORIGIN)) await page.reload({ waitUntil: 'domcontentloaded' });
+    } catch {
+      // Not fatal: the selectors also know the Portuguese labels.
     }
   }
 
