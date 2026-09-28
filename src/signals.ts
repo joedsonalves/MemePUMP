@@ -23,14 +23,29 @@ export type Decision = { copy: true; reason?: undefined } | { copy: false; reaso
 
 const usd = (n: number) => `US$ ${n.toFixed(2)}`;
 
+// The feed stamps trades in whole seconds and coins in milliseconds, so "the
+// same moment" is two seconds either way. A sniper that waits even a few
+// seconds after the launch is outside it.
+export const LAUNCH_WINDOW_MS = 2000;
+
 export function decide(trade: Trade, ctx: GateContext): Decision {
   const s = ctx.settings;
   if (trade.side !== 'buy') return { copy: false, reason: 'não é compra' };
   if (ctx.target.paused) return { copy: false, reason: 'alvo pausado' };
   // A creator buying its own coin at launch is not a trader choosing a coin;
   // on 2026-09-28 that buy was followed by the creator's dump within seconds.
-  if (s.SKIP_CREATOR_BUYS && trade.creator && trade.creator.toLowerCase() === trade.trader.toLowerCase()) {
-    return { copy: false, reason: 'alvo é o criador da moeda (compra do dev)' };
+  // Comparing the creator is not enough: pump.fun's CreateV2 lets the
+  // launcher name any address as the coin's creator, and Gladey names a
+  // throwaway one each time. So a buy in the same moment the coin was born is
+  // treated as the launch buy it is, whoever the feed calls the creator.
+  if (s.SKIP_CREATOR_BUYS) {
+    if (trade.creator && trade.creator.toLowerCase() === trade.trader.toLowerCase()) {
+      return { copy: false, reason: 'alvo é o criador da moeda (compra do dev)' };
+    }
+    const born = trade.coinCreatedAt ?? 0;
+    if (born > 0 && Math.abs(trade.at - born) <= LAUNCH_WINDOW_MS) {
+      return { copy: false, reason: 'compra no lançamento da moeda (mesmo segundo da criação)' };
+    }
   }
   if (s.MIN_TARGET_BUY_USD > 0 && trade.amountUsd < s.MIN_TARGET_BUY_USD) {
     return { copy: false, reason: `abaixo do mínimo (${usd(trade.amountUsd)} < ${usd(s.MIN_TARGET_BUY_USD)})` };
