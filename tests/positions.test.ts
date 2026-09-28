@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateExit, pnlPct, Positions } from '../src/positions.ts';
+import { evaluateExit, pnlPct, Positions, trailState } from '../src/positions.ts';
 import { DEFAULTS } from '../src/settings.ts';
 import { tempStore } from './helpers.ts';
 
@@ -15,8 +15,47 @@ test('+10% of value over cost fires the take profit, not a tick earlier', () => 
   assert.ok(Math.abs((call?.pnlPct ?? 0) - 10) < 1e-9);
 });
 
-test('with the defaults nothing sells at a loss: the stop and the time limit are off', () => {
-  assert.equal(evaluateExit(P, 0.000001, T0 + 10 * 86_400_000, DEFAULTS), null);
+test('with the defaults a 25% fall sells, and nothing sooner; the time limit is off', () => {
+  assert.equal(evaluateExit(P, 0.00000376, T0 + 10 * 86_400_000, DEFAULTS), null, '−24.8% holds');
+  assert.equal(evaluateExit(P, 0.00000375, T0, DEFAULTS)?.reason, 'sl', '−25% sells');
+});
+
+// My own example: $100 in. Round numbers so the dollars read as dollars.
+const STAKE = { tokens: 100, cost_usd: 100, opened_at: T0 };
+const TRAIL = { ...DEFAULTS, EXIT_MODE: 'trailing' as const };
+
+test('trailing: reaching $110 does not sell, it arms', () => {
+  assert.equal(evaluateExit(STAKE, 1.1, T0, TRAIL, 1.1), null);
+  assert.equal(trailState(STAKE, 1.1, 1.1, TRAIL).armed, true);
+});
+
+test('trailing: from a $1,000 peak it sells at $990 — the distance is 10% of the $100 stake', () => {
+  assert.equal(evaluateExit(STAKE, 9.91, T0, TRAIL, 10), null, '$991 holds');
+  assert.equal(evaluateExit(STAKE, 9.9, T0, TRAIL, 10)?.reason, 'trail', '$990 sells');
+  const t = trailState(STAKE, 9.95, 10, TRAIL);
+  assert.equal(t.peakValueUsd, 1000);
+  assert.ok(Math.abs(t.stopValueUsd - 990) < 1e-9);
+  assert.ok(Math.abs(t.armValueUsd - 110) < 1e-9);
+});
+
+test('trailing: armed at $110 and back to $100 sells at the stake, not below', () => {
+  assert.equal(evaluateExit(STAKE, 1.0, T0, TRAIL, 1.1)?.reason, 'trail');
+});
+
+test('trailing: never armed, a dip is not a trailing exit — only the stop loss can act', () => {
+  assert.equal(evaluateExit(STAKE, 1.0, T0, TRAIL, 1.09), null);
+  assert.equal(evaluateExit(STAKE, 0.8, T0, TRAIL, 1.09), null, '−20% is inside the 25% stop');
+  assert.equal(evaluateExit(STAKE, 0.75, T0, TRAIL, 1.09)?.reason, 'sl');
+});
+
+test('trailing: a take profit of 0 arms it from the entry, and a distance of 0 turns it off', () => {
+  assert.equal(evaluateExit(STAKE, 0.9, T0, { ...TRAIL, TAKE_PROFIT_PCT: 0 }, 1.0)?.reason, 'trail');
+  assert.equal(evaluateExit(STAKE, 1.0, T0, { ...TRAIL, TRAIL_PCT: 0 }, 10), null);
+});
+
+test('stop win and trailing never mix: in stop win mode the peak is irrelevant', () => {
+  assert.equal(evaluateExit(STAKE, 1.1, T0, DEFAULTS, 1.1)?.reason, 'tp');
+  assert.equal(evaluateExit(STAKE, 1.05, T0, DEFAULTS, 10), null);
 });
 
 test('a stop loss, when I turn it on', () => {
