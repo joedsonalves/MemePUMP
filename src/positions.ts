@@ -240,8 +240,14 @@ export class Positions {
     );
   }
 
-  history(limit = 50): PositionRow[] {
-    return this.store.all<PositionRow>('select * from positions order by id desc limit ?', limit);
+  // With the name of the wallet I copied, taken from whichever list last knew
+  // it — a position outlives the list it came from.
+  history(limit = 50): (PositionRow & { target_name: string | null })[] {
+    return this.store.all<PositionRow & { target_name: string | null }>(
+      `select p.*, (select t.username from targets t where t.sol_address = p.target_sol and t.username is not null order by t.id desc limit 1) as target_name
+         from positions p order by p.id desc limit ?`,
+      limit,
+    );
   }
 
   dayStats(day: string): { wins: number; losses: number; pnlUsd: number; trades: number } {

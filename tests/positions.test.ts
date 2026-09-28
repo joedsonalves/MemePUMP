@@ -95,6 +95,15 @@ test('the lifecycle: opening → open → closing → closed, with the P&L', () 
   assert.deepEqual(pos.dayStats('2026-09-27'), { wins: 1, losses: 0, pnlUsd: closed.pnl_usd, trades: 1 });
 });
 
+test('the history names the wallet I copied, even after its list was replaced', () => {
+  const store = tempStore();
+  store.run("insert into target_lists (id, created_at, source, active) values (1, 1, 'board', 0), (2, 2, 'board', 1)");
+  store.run("insert into targets (list_id, sol_address, username) values (1, 'GLADEY', 'Gladey')");
+  const pos = new Positions(store);
+  pos.create({ signal_id: null, mode: 'paper', chain: 'solana', mint: 'M', symbol: 'SCAR', name: '', target_sol: 'GLADEY', day: '2026-09-28', opened_at: T0 });
+  assert.equal(pos.history(1)[0]?.target_name, 'Gladey');
+});
+
 test('a sell that failed puts the position back to open with the reason', () => {
   const pos = new Positions(tempStore());
   const p = pos.create({ signal_id: null, mode: 'live', chain: 'solana', mint: 'M', symbol: '', name: '', target_sol: 'T', day: '2026-09-27', opened_at: T0 });
