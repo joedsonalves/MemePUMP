@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MemePUMP</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    // I set the theme before the first paint, so the page never flashes the wrong one.
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('memepump-theme'); } catch (e) {}
+      if (t !== 'light' && t !== 'dark') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><g transform="rotate(-35 16 16)"><rect x="3" y="10" width="26" height="12" rx="6" fill="var(--accent)"/><path d="M16 10h7a6 6 0 0 1 0 12h-7z" fill="var(--pill-white)"/></g></svg>
+      <span><b>Meme</b>PUMP</span>
+    </div>
+    <span id="mode-slot"></span>
+    <div class="pills" id="pills"></div>
+    <div class="actions">
+      <button id="btn-pause" class="btn" type="button">Pausar</button>
+      <button id="btn-theme" class="icon-btn" type="button" aria-label="Alternar tema claro/escuro" title="Tema claro/escuro">
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><g stroke-linecap="round"><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></g></svg>
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="grid">
+    <section class="card" id="card-bank"><h2>Banca</h2><div class="body"></div></section>
+    <section class="card" id="card-position"><h2>Posição</h2><div class="body"></div></section>
+    <section class="card wide" id="card-targets"><h2>Alvos</h2><div class="body"></div></section>
+    <section class="card wide" id="card-signals"><h2>Sinais</h2><div class="body"></div></section>
+    <section class="card wide" id="card-history"><h2>Operações</h2><div class="body"></div></section>
+    <section class="card" id="card-health"><h2>Saúde</h2><div class="body"></div></section>
+    <section class="card" id="card-log"><h2>Registro</h2><div class="body"><pre id="log"></pre></div></section>
+    <section class="card wide" id="card-settings"><h2>Configurações</h2><div class="body"></div></section>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h3 id="modal-title"></h3>
+      <div id="modal-text"></div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn" type="button">Cancelar</button>
+        <button id="modal-ok" class="btn primary" type="button">Confirmar</button>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
