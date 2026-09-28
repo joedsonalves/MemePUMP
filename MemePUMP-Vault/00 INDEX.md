@@ -24,12 +24,14 @@ does not transfer between them without checking.**
 - [[ADR 005 - Paper first, sweeps simulated]]
 - [[ADR 006 - A live sweep waits for me]]
 - [[ADR 007 - A 25% stop, and a trailing measured on the stake]]
+- [[ADR 008 - Rules first, then Claude]]
 
 ## Measurements
 
 - [[The realtime feed, measured]] — rates, bandwidth, delay, coverage
 - [[The REST endpoints, measured]] — what throttles and what does not
 - [[The first paper hour]] — 4.5 s from block to fill, and the stop question
+- [[The top 40 on day one]] — who traded, who only won, and whose streaks they were
 
 ## Reference
 
