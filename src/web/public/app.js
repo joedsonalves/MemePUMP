@@ -387,6 +387,73 @@ function renderTargets() {
   );
 }
 
+// ── triage ────────────────────────────────────────────────────────────
+
+const VERDICT = {
+  kept: '<span class="chip gain">mantida</span>',
+  not_selected: '<span class="chip">não escolhida</span>',
+  rule: '<span class="chip loss">descartada por regra</span>',
+};
+
+// Every wallet the last run looked at, kept ones first, with the numbers the
+// verdict rested on. The button and the settings line are built once.
+function renderTriage() {
+  const v = S.settings.values;
+  skeleton(
+    '#card-triage',
+    `<div class="row" style="margin-top:0">
+      <button class="btn primary" data-action="triage" id="btn-triage-run">Rodar triagem agora</button>
+      <span class="muted" id="triage-config"></span>
+    </div>
+    <div id="triage-status" style="margin-top:10px"></div>
+    <div id="triage-table" style="margin-top:10px"></div>`,
+  );
+  const tr = S.triage;
+  setHTML(
+    $('#triage-config'),
+    `Avalia a lista fixada (${S.targets.list.length} alvos) · regra: descarta quem criou ≥ ${esc(v.TRIAGE_MAX_CREATED_COINS)} moedas ou comprou no lançamento · depois o <b>${esc(v.TRIAGE_MODEL)}</b> (effort ${esc(v.TRIAGE_EFFORT)}) mantém até <b>${esc(v.TRIAGE_KEEP)}</b> · ajuste em Configurações → Triagem`,
+  );
+  $('#btn-triage-run').disabled = tr.running || !S.targets.list.length;
+  const run = tr.run?.run;
+  const status = tr.running
+    ? `<span class="spinner"></span> ${esc(tr.step)}`
+    : tr.error
+      ? `<span class="loss">Última tentativa falhou: ${esc(tr.error)}</span>`
+      : run
+        ? `Rodada das ${fmt.time(run.at)} · ${esc(run.model)} / ${esc(run.effort)} · avaliadas <b>${run.evaluated}</b> · descartadas por regra <b>${run.dropped}</b> · mantidas <b>${run.kept}</b>${run.cost_usd != null ? ` · custo ${fmt.usd(run.cost_usd)}` : ''}${run.result_list_id ? ` · virou a lista #${run.result_list_id}` : ''}${run.summary ? `<div class="muted" style="margin-top:6px">${esc(run.summary)}</div>` : ''}`
+        : '<span class="muted">Nenhuma triagem ainda. Rastreie o top N em Alvos e clique em Rodar triagem agora.</span>';
+  setHTML($('#triage-status'), status);
+  const items = tr.run?.items ?? [];
+  const order = { kept: 0, not_selected: 1, rule: 2 };
+  const sorted = [...items].sort((a, b) => order[a.verdict] - order[b.verdict] || (b.score ?? -1) - (a.score ?? -1) || (a.rank ?? 999) - (b.rank ?? 999));
+  const rows = sorted
+    .map((i) => {
+      const d = i.e.last24h;
+      const f = i.e.feed;
+      return `<tr>
+        <td>${VERDICT[i.verdict] ?? esc(i.verdict)}</td>
+        <td class="num">${i.score != null ? esc(i.score) : ''}</td>
+        <td class="num">${esc(i.rank ?? '')}</td>
+        <td>${profileLink(i.wallet, i.username || fmt.short(i.wallet))}</td>
+        <td class="num">${d.closed}</td>
+        <td class="num">${d.wins}/${d.losses}</td>
+        <td class="num">${d.winRatePct == null ? '—' : Math.round(d.winRatePct) + '%'}</td>
+        <td class="num ${d.realizedUsd > 0 ? 'gain' : d.realizedUsd < 0 ? 'loss' : ''}">${fmt.usd(d.realizedUsd, 0)}</td>
+        <td class="num">${d.bestStreak}/${d.currentStreak}</td>
+        <td class="num">${i.e.created.coins == null ? '?' : esc(i.e.created.coins)}</td>
+        <td class="num">${f.buys}${f.launchBuys ? ` <span class="loss">(${f.launchBuys} lanç.)</span>` : ''}</td>
+        <td class="wrap muted">${esc(i.reason || '')}</td>
+      </tr>`;
+    })
+    .join('');
+  setHTML(
+    $('#triage-table'),
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Veredito</th><th class="num">Nota</th><th class="num">#</th><th>Carteira</th><th class="num">Fechadas 24h</th><th class="num">V/D</th><th class="num">Acerto</th><th class="num">Realizado 24h</th><th class="num">Streak</th><th class="num">Criou moedas</th><th class="num">Compras no feed</th><th>Motivo</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '',
+  );
+}
+
 // ── signals and history ───────────────────────────────────────────────
 
 function renderSignals() {
@@ -591,7 +658,17 @@ const ACTIONS = {
   },
   'browser-open': () => act(() => post('/api/browser/open'), 'Chrome do bot aberto'),
   health: () => act(() => post('/api/health'), 'Painel testado'),
-  triage: () => act(() => post('/api/triage'), 'Triagem iniciada'),
+  triage: async () => {
+    const v = S.settings.values;
+    const n = S.targets.list.length;
+    const ok = await confirmDialog(
+      'Rodar a triagem?',
+      `<p>Leio as últimas 24 h de posições fechadas e as moedas criadas de <b>${n}</b> carteiras (cerca de ${Math.max(1, Math.round((n * 2.3) / 60))} min), descarto por regra quem lança moedas, e o <b>${esc(v.TRIAGE_MODEL)}</b> (effort ${esc(v.TRIAGE_EFFORT)}) escolhe até <b>${esc(v.TRIAGE_KEEP)}</b>.</p>
+       <p class="muted">As escolhidas viram a nova lista de alvos; a lista atual fica no histórico. Se algo falhar, a lista não muda.</p>`,
+      'Rodar triagem',
+    );
+    if (ok) await act(() => post('/api/triage'), 'Triagem iniciada — acompanhe no card Triagem');
+  },
   mode: modeDialog,
   'target-add': () => act(() => post('/api/targets/add', { address: $('#add-addr')?.value || '' }), 'Carteira adicionada'),
   'target-pause': (el) => act(() => post('/api/targets/pause', { id: Number(el.dataset.id), paused: el.dataset.paused === '1' })),
@@ -632,6 +709,7 @@ function render() {
   renderBank();
   renderPosition();
   renderTargets();
+  renderTriage();
   renderSignals();
   renderHistory();
   renderHealth();
