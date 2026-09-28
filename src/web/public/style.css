@@ -277,6 +277,45 @@ input.wide { width: min(420px, 100%); }
 .switch input:checked + span { background: var(--accent); }
 .switch input:checked + span::after { transform: translateX(16px); }
 
+/* ── P&L calendar ───────────────────────────────────── */
+
+.cal-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.cal-bar .icon-btn { font-size: 20px; line-height: 1; color: var(--text); }
+.cal-bar #cal-title { font-size: 16px; min-width: 96px; }
+.cal-summary { margin-bottom: 10px; font-size: 13px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-head { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.cal-day {
+  min-height: 86px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cal-day.blank { visibility: hidden; }
+.cal-day.idle { opacity: 0.55; }
+.cal-day.gain { background: var(--gain-bg); border-color: color-mix(in srgb, var(--gain) 45%, var(--border)); }
+.cal-day.loss { background: var(--loss-bg); border-color: color-mix(in srgb, var(--loss) 45%, var(--border)); }
+.cal-day.today { outline: 2px solid var(--info); outline-offset: 1px; }
+.cal-n { font-size: 12px; color: var(--muted); font-weight: 600; }
+.cal-pnl { font-weight: 750; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-day.gain .cal-pnl { color: var(--gain); }
+.cal-day.loss .cal-pnl { color: var(--loss); }
+.cal-wl, .cal-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-day .short { display: none; }
+
+@media (max-width: 700px) {
+  .cal-grid { gap: 4px; }
+  .cal-day { min-height: 58px; padding: 4px; border-radius: 8px; }
+  .cal-pnl { font-size: 12px; }
+  .cal-day .long, .cal-sub { display: none; }
+  .cal-day .short { display: inline; }
+}
+
 /* ── health and log ─────────────────────────────────── */
 
 .checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
