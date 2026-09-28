@@ -1,0 +1,630 @@
+// MemePUMP dashboard. Everything that comes from the feed — coin names,
+// symbols, wallet names — is text anyone can choose, so every value goes
+// through esc() before it touches innerHTML, and links are only built from
+// addresses that pass a strict pattern.
+'use strict';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
+const SOL = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const EVM = /^0x[0-9a-fA-F]{40}$/;
+
+const fmt = {
+  usd(n, digits = 2) {
+    if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+    const s = Math.abs(n).toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    return (n < 0 ? '−' : '') + 'US$ ' + s;
+  },
+  signed(n) {
+    if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+    return (n > 0 ? '+' : n < 0 ? '−' : '') + 'US$ ' + Math.abs(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  },
+  pct(n) {
+    if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+    return (n > 0 ? '+' : '') + n.toFixed(2).replace('.', ',') + '%';
+  },
+  price(p) {
+    if (!p || !Number.isFinite(p)) return '—';
+    return p >= 1 ? p.toFixed(4) : p.toPrecision(4);
+  },
+  compact(n) {
+    if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+    const a = Math.abs(n);
+    if (a >= 1e6) return (n / 1e6).toFixed(2).replace('.', ',') + ' mi';
+    if (a >= 1e3) return (n / 1e3).toFixed(1).replace('.', ',') + ' mil';
+    return n.toFixed(0);
+  },
+  time(ts) {
+    return ts ? new Date(ts).toLocaleTimeString('pt-BR', { hour12: false }) : '—';
+  },
+  ago(ts, now = Date.now()) {
+    if (!ts) return '—';
+    const s = Math.max(0, Math.round((now - ts) / 1000));
+    if (s < 60) return s + ' s';
+    if (s < 3600) return Math.floor(s / 60) + ' min';
+    if (s < 86400) return Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min';
+    return Math.floor(s / 86400) + ' d';
+  },
+  dur(ms) {
+    if (!Number.isFinite(ms)) return '—';
+    if (ms < 1000) return ms + ' ms';
+    if (ms < 60_000) return (ms / 1000).toFixed(1).replace('.', ',') + ' s';
+    return fmt.ago(Date.now() - ms);
+  },
+  short(a) {
+    return a ? String(a).slice(0, 4) + '…' + String(a).slice(-4) : '—';
+  },
+};
+
+const CHAINS = { solana: 'Solana', 'eip155:1': 'Ethereum', 'eip155:8453': 'Base', 'eip155:56': 'BSC' };
+const chainName = (c) => CHAINS[c] || c || '—';
+const EXIT = { tp: 'take profit', sl: 'stop loss', time: 'tempo máximo', manual: 'venda manual', target_sold: 'alvo vendeu' };
+const STATUS = { opening: 'comprando', open: 'aberta', closing: 'vendendo', closed: 'fechada', failed: 'falhou' };
+
+// I only replace a piece of the page when its markup actually changed, so a
+// button under my mouse is not swapped for an identical copy mid-click.
+function setHTML(el, html) {
+  if (el && el.__html !== html) {
+    el.innerHTML = html;
+    el.__html = html;
+  }
+}
+
+// Each card gets its stable skeleton once: buttons and inputs live in parts
+// that do not change with every price.
+function skeleton(card, html) {
+  const body = $(`${card} .body`);
+  if (!body.dataset.built) {
+    body.innerHTML = html;
+    body.dataset.built = '1';
+  }
+}
+
+function coinLink(mint, label) {
+  const text = esc(label || fmt.short(mint));
+  return SOL.test(mint) || EVM.test(mint) ? `<a href="https://pump.fun/coin/${esc(mint)}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
+}
+function profileLink(addr, label) {
+  const text = esc(label || fmt.short(addr));
+  return SOL.test(addr) ? `<a href="https://pump.fun/profile/${esc(addr)}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
+}
+
+// ── state, transport ──────────────────────────────────────────────────
+
+let S = null;
+let settingsBuilt = false;
+let logBuilt = false;
+
+async function post(url, body = {}) {
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await res.json().catch(() => ({ ok: false, error: 'resposta inválida do servidor' }));
+  if (!j.ok) throw new Error(j.error || 'falhou');
+  return j;
+}
+
+let toastTimer = null;
+function toast(msg, isError = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast' + (isError ? ' error' : '');
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), isError ? 6000 : 3500);
+}
+
+async function act(fn, okMsg) {
+  try {
+    const r = await fn();
+    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
+    return r;
+  } catch (e) {
+    toast(e.message, true);
+    return null;
+  }
+}
+
+function confirmDialog(title, html, okLabel = 'Confirmar', danger = false) {
+  return new Promise((resolve) => {
+    $('#modal-title').textContent = title;
+    $('#modal-text').innerHTML = html;
+    const ok = $('#modal-ok');
+    ok.textContent = okLabel;
+    ok.className = 'btn ' + (danger ? 'danger' : 'primary');
+    $('#modal').hidden = false;
+    const done = (v) => {
+      $('#modal').hidden = true;
+      ok.onclick = null;
+      $('#modal-cancel').onclick = null;
+      resolve(v);
+    };
+    ok.onclick = () => done(true);
+    $('#modal-cancel').onclick = () => done(false);
+  });
+}
+
+function connect() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('state', (e) => {
+    S = JSON.parse(e.data);
+    render();
+  });
+  es.addEventListener('price', (e) => {
+    if (!S) return;
+    S.position = JSON.parse(e.data);
+    renderPosition();
+  });
+  es.addEventListener('feed', (e) => {
+    if (!S) return;
+    S.feed = JSON.parse(e.data);
+    renderPills();
+    renderHealth();
+  });
+  es.addEventListener('log', (e) => appendLog(JSON.parse(e.data)));
+  es.onopen = () => document.body.classList.remove('offline');
+  es.onerror = () => {
+    document.body.classList.add('offline');
+    renderPills();
+  };
+}
+
+// ── header ────────────────────────────────────────────────────────────
+
+function feedPill(name, f, enabled = true) {
+  if (!enabled) return `<span class="pill"><span class="dot"></span>${name} desligado</span>`;
+  if (!f) return `<span class="pill wait"><span class="dot"></span>${name}…</span>`;
+  const fresh = f.lastMsgAt && Date.now() - f.lastMsgAt < 10_000;
+  const cls = f.connected && fresh ? 'ok' : f.connected ? 'wait' : 'bad';
+  const rate = f.connected ? `${Math.round(f.msgsPerSec)}/s · ${Math.round(f.kibPerSec)} KiB/s` : 'desconectado';
+  return `<span class="pill ${cls}" title="${esc(f.lastError || '')}"><span class="dot"></span>${name} ${rate}</span>`;
+}
+
+function renderPills() {
+  if (!S) return;
+  const offline = document.body.classList.contains('offline');
+  const b = S.browser;
+  const browser =
+    b.status === 'connected' && b.loggedIn
+      ? `<span class="pill ok"><span class="dot"></span>Chrome logado ${esc(fmt.short(b.address))}</span>`
+      : b.status === 'connected'
+        ? `<span class="pill wait"><span class="dot"></span>Chrome sem login</span>`
+        : b.status === 'starting'
+          ? `<span class="pill wait"><span class="dot"></span>Chrome abrindo…</span>`
+          : `<span class="pill bad" title="${esc(b.lastError)}"><span class="dot"></span>Chrome fechado</span>`;
+  setHTML($('#mode-slot'), S.mode === 'live' ? `<span class="pill mode-live" id="mode-pill" title="Clique para voltar ao papel">REAL</span>` : `<span class="pill mode-paper" id="mode-pill" title="Clique para ligar o modo real">PAPEL</span>`);
+  setHTML($('#pills'), [
+    S.paused ? `<span class="pill wait"><span class="dot"></span>PAUSADO</span>` : '',
+    offline ? `<span class="pill bad"><span class="dot"></span>painel sem conexão</span>` : '',
+    feedPill('Solana', S.feed.solana),
+    feedPill('EVM', S.feed.evm, S.settings.values.EVM_FEED_ENABLED),
+    browser,
+  ].join(''));
+  $('#btn-pause').textContent = S.paused ? 'Retomar' : 'Pausar';
+  $('#btn-pause').className = 'btn' + (S.paused ? ' primary' : '');
+}
+
+function renderBanner() {
+  const parts = [];
+  const p = S.bank.pending;
+  if (p) {
+    parts.push(`<span>Resgate pendente de <b>${fmt.usd(p.amount_usd)}</b> (${esc(p.reason)}). Retire no pump.fun para a Phantom e confirme — até lá não entro em moedas novas.</span>
+      <button class="btn small primary" data-action="sweep-confirm">Já retirei</button>
+      <button class="btn small" data-action="sweep-ignore">Ignorar</button>`);
+  }
+  if (!S.targets.list.length) parts.push(`<span>Nenhum alvo fixado. Rastreie o ranking para começar.</span><button class="btn small primary" data-action="track">Rastrear top ${esc(S.settings.values.TRACK_SIZE)}</button>`);
+  const needsBrowser = S.mode === 'live' || S.settings.values.PAPER_USES_BROWSER;
+  if (needsBrowser && !(S.browser.status === 'connected' && S.browser.loggedIn)) {
+    parts.push(`<span>O Chrome do bot ${S.browser.status === 'connected' ? 'está aberto mas <b>sem login</b>: entre no pump.fun nele uma vez (Google)' : 'não está aberto'}.</span><button class="btn small" data-action="browser-open">Abrir Chrome do bot</button>`);
+  }
+  const el = $('#banner');
+  el.hidden = !parts.length;
+  setHTML(el, parts.join('<span class="muted">·</span>'));
+}
+
+// ── bank ──────────────────────────────────────────────────────────────
+
+function renderBank() {
+  skeleton('#card-bank', `<div id="bank-main"></div><div class="row" id="bank-actions"></div><div id="bank-sweeps"></div>`);
+  const b = S.bank;
+  const t = b.today;
+  const ceilingPct = b.ceiling > 0 ? Math.min(100, (b.balance_usd / b.ceiling) * 100) : 0;
+  setHTML(
+    $('#bank-main'),
+    `<div class="muted">Saldo ${S.mode === 'live' ? 'no pump.fun' : 'de papel'}</div>
+    <div class="big">${fmt.usd(b.balance_usd)}</div>
+    ${b.ceiling > 0 && b.sweepsEnabled ? `<div class="bar"><i style="width:${ceilingPct.toFixed(1)}%"></i></div><div class="bar-legend"><span>base ${fmt.usd(b.base, 0)}</span><span>teto ${fmt.usd(b.ceiling, 0)}</span></div>` : `<div class="muted" style="margin-top:8px">${b.sweepsEnabled ? 'sem teto' : 'resgates desligados'}</div>`}
+    <div class="kv">
+      <div><span>Hoje</span><b class="${t.pnlUsd > 0 ? 'gain' : t.pnlUsd < 0 ? 'loss' : ''}">${fmt.signed(t.pnlUsd)}</b></div>
+      <div><span>Vitórias / derrotas</span><b>${t.wins} / ${t.losses}</b></div>
+      <div><span>Phantom (simulado)</span><b>${fmt.usd(b.phantom_usd)}</b></div>
+    </div>`,
+  );
+  setHTML(
+    $('#bank-actions'),
+    `<button class="btn" data-action="sweep" ${S.position ? 'disabled' : ''} title="Manda tudo acima da base para a Phantom">Resgatar agora (simulado)</button>
+    ${S.mode === 'paper' ? `<button class="btn ghost small" data-action="bank-reset" ${S.position ? 'disabled' : ''}>Zerar banca de papel</button>` : ''}`,
+  );
+  const sweeps = b.sweeps
+    .slice(0, 5)
+    .map((s) => `<tr><td>${fmt.time(s.at)}</td><td class="num">${fmt.usd(s.amount_usd)}</td><td>${esc(s.reason)}</td><td><span class="chip ${s.status === 'pending' ? 'warn' : s.status === 'done' ? 'gain' : ''}">${esc(s.status === 'simulated' ? 'simulado' : s.status === 'pending' ? 'pendente' : s.status === 'done' ? 'retirado' : s.status)}</span></td></tr>`)
+    .join('');
+  setHTML($('#bank-sweeps'), sweeps ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Hora</th><th class="num">Valor</th><th>Motivo</th><th>Status</th></tr></thead><tbody>${sweeps}</tbody></table></div>` : '');
+}
+
+// ── position ──────────────────────────────────────────────────────────
+
+function latencyChips(json) {
+  if (!json) return '';
+  let l;
+  try {
+    l = JSON.parse(json);
+  } catch {
+    return '';
+  }
+  const names = { block_to_signal: 'bloco→sinal', profile_check: 'perfil', browser: 'Chrome', page: 'página', max: 'MAX', click: 'clique', confirm: 'confirmação', price: 'preço', signal_to_fill: 'sinal→compra', total: 'execução' };
+  return Object.entries(l)
+    .filter(([k]) => names[k])
+    .map(([k, v]) => `<span class="chip" title="${esc(k)}">${names[k]} ${fmt.dur(v)}</span>`)
+    .join(' ');
+}
+
+// The sell button sits in its own slot that only changes with the
+// position's status, so four price updates a second never replace it.
+function renderPosition() {
+  skeleton('#card-position', `<div id="pos-main"></div><div class="row" id="pos-actions"></div>`);
+  const p = S.position;
+  if (!p) {
+    const n = S.targets.list.filter((t) => !t.paused).length;
+    setHTML($('#pos-main'), `<div class="empty">Sem posição — vigiando <b>${n}</b> ${n === 1 ? 'alvo' : 'alvos'} em tempo real.<br><span class="muted">Compra de alvo ≥ ${fmt.usd(S.settings.values.MIN_TARGET_BUY_USD, 0)} → entro com tudo, saio a +${esc(S.settings.values.TAKE_PROFIT_PCT)}%.</span></div>`);
+    setHTML($('#pos-actions'), '');
+    return;
+  }
+  const target = S.targets.list.find((t) => t.sol_address === p.target_sol);
+  const head = `<div class="coin"><span class="sym">${coinLink(p.mint, p.symbol || p.name || fmt.short(p.mint))}</span>
+    <span class="chip ${p.mode === 'live' ? 'loss' : 'info'}">${p.mode === 'live' ? 'real' : 'papel'}</span>
+    <span class="chip">${esc(chainName(p.chain))}</span>
+    <span class="chip">${esc(STATUS[p.status] || p.status)}</span>
+    <span class="muted">copiando ${profileLink(p.target_sol, target?.username || '')}</span></div>`;
+  if (p.status === 'opening') {
+    setHTML($('#pos-main'), `${head}<div class="row"><span class="spinner"></span> Comprando… ${fmt.ago(p.opened_at)}</div>`);
+    setHTML($('#pos-actions'), `<button class="btn danger" data-action="sell">Vender assim que entrar</button>`);
+    return;
+  }
+  const pnl = p.pnl_pct_now;
+  const tp = S.settings.values.TAKE_PROFIT_PCT;
+  const progress = tp > 0 && Number.isFinite(pnl) ? Math.max(0, Math.min(100, (pnl / tp) * 100)) : 0;
+  setHTML(
+    $('#pos-main'),
+    `${head}
+    <div class="big ${pnl > 0 ? 'gain' : pnl < 0 ? 'loss' : ''}" style="margin-top:10px">${fmt.pct(pnl)}</div>
+    ${tp > 0 ? `<div class="bar ${pnl < 0 ? 'loss' : ''}"><i style="width:${progress.toFixed(1)}%"></i></div><div class="bar-legend"><span>entrada</span><span>take profit +${esc(tp)}%</span></div>` : ''}
+    <div class="kv">
+      <div><span>Custo</span><b>${fmt.usd(p.cost_usd)}</b></div>
+      <div><span>Valor agora</span><b>${fmt.usd(p.value_now)}</b></div>
+      <div><span>Preço de entrada</span><b>${fmt.price(p.entry_price_usd)}</b></div>
+      <div><span>Preço agora</span><b>${fmt.price(p.price_now)}</b></div>
+      <div><span>Preço do TP</span><b>${fmt.price(p.tp_price)}</b></div>
+      <div><span>Tempo</span><b>${fmt.ago(p.opened_at)}</b></div>
+    </div>
+    ${p.error ? `<div class="row warn">${esc(p.error)}</div>` : ''}
+    <div class="row">${latencyChips(p.latency)}</div>`,
+  );
+  setHTML($('#pos-actions'), `<button class="btn danger" data-action="sell" ${p.status === 'closing' ? 'disabled' : ''}>${p.status === 'closing' ? 'Vendendo…' : 'Vender agora (100%)'}</button>`);
+}
+
+// ── targets ───────────────────────────────────────────────────────────
+
+// The toolbar is built once: what I type there must survive every update.
+function renderTargets() {
+  const v = S.settings.values;
+  skeleton(
+    '#card-targets',
+    `<div class="toolbar">
+      <label>Top N<input type="number" id="trk-size" min="1" max="100" step="1" value="${esc(v.TRACK_SIZE)}"></label>
+      <label>Período<select id="trk-period">${[['daily', '1D'], ['weekly', '1W'], ['monthly', '1M']].map(([k, l]) => `<option value="${k}" ${v.TRACK_PERIOD === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Ordenação<select id="trk-sort">${[['combined', 'Combinado (Lucro)'], ['realized', 'Realizado'], ['unrealized', 'Não realizado']].map(([k, l]) => `<option value="${k}" ${v.TRACK_SORT === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <button class="btn primary" data-action="track">Rastrear e fixar</button>
+      <span style="flex:1"></span>
+      <label>Adicionar carteira<input type="text" id="add-addr" class="wide" placeholder="endereço Solana" spellcheck="false"></label>
+      <button class="btn" data-action="target-add">Adicionar</button>
+    </div>
+    <div class="muted" style="margin-bottom:8px"><span id="targets-info"></span> <button class="btn small ghost" data-action="triage" id="btn-triage">Rodar triagem agora</button></div>
+    <div id="targets-table"></div>`,
+  );
+  const list = S.targets.list;
+  const active = S.targets.active;
+  const withEvm = list.filter((t) => t.evm_address).length;
+  const tr = S.triage;
+  setHTML(
+    $('#targets-info'),
+    `${active ? `Lista #${esc(active.id)} · ${esc(active.source === 'triage' ? 'triagem' : active.source === 'manual' ? 'manual' : 'ranking')} · ${esc(active.note || '')} · fixada às ${fmt.time(active.created_at)} · ${list.length} alvos · EVM ${withEvm}/${list.length}` : 'Nenhuma lista fixada ainda.'}
+      · Triagem: ${tr.running ? `<span class="spinner"></span> ${esc(tr.step)}` : tr.error ? `<span class="loss">${esc(tr.error)}</span>` : tr.last ? `última às ${fmt.time(tr.last.at)} (${esc(tr.last.model)}/${esc(tr.last.effort)})` : v.TRIAGE_ENABLED ? 'ligada' : 'desligada'}`,
+  );
+  $('#btn-triage').disabled = tr.running || !list.length;
+  const rows = list
+    .map(
+      (t) => `<tr class="${t.paused ? 'paused' : ''}">
+      <td class="num">${esc(t.rank ?? '')}</td>
+      <td>${profileLink(t.sol_address, t.username || fmt.short(t.sol_address))}</td>
+      <td class="mono">${esc(fmt.short(t.sol_address))}</td>
+      <td class="mono">${t.evm_address ? esc(fmt.short(t.evm_address)) : t.evm_checked_at ? '<span class="muted">—</span>' : '<span class="muted">…</span>'}</td>
+      <td class="num ${t.pnl_usd > 0 ? 'gain' : ''}">${fmt.usd(t.pnl_usd, 0)}</td>
+      <td class="num">${esc(t.buys_seen)}</td>
+      <td>${t.last_buy_at ? fmt.time(t.last_buy_at) : '—'}</td>
+      <td class="wrap muted">${esc(t.note || '')}</td>
+      <td><button class="btn small" data-action="target-pause" data-id="${esc(t.id)}" data-paused="${t.paused ? 0 : 1}">${t.paused ? 'Retomar' : 'Pausar'}</button>
+          <button class="btn small ghost" data-action="target-remove" data-id="${esc(t.id)}">Remover</button></td>
+    </tr>`,
+    )
+    .join('');
+  setHTML(
+    $('#targets-table'),
+    list.length
+      ? `<div class="table-wrap"><table><thead><tr><th class="num">#</th><th>Nome</th><th>Carteira</th><th>EVM</th><th class="num">Lucro (ranking)</th><th class="num">Compras vistas</th><th>Última compra</th><th>Nota</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<div class="empty">Sem alvos.</div>',
+  );
+}
+
+// ── signals and history ───────────────────────────────────────────────
+
+function renderSignals() {
+  const names = new Map(S.targets.list.map((t) => [t.sol_address, t.username]));
+  const rows = S.signals
+    .map(
+      (s) => `<tr>
+      <td>${fmt.time(s.received_at)}</td>
+      <td>${profileLink(s.target_sol, names.get(s.target_sol) || '')}</td>
+      <td>${coinLink(s.mint, s.symbol || s.name || fmt.short(s.mint))}</td>
+      <td class="num">${fmt.usd(s.amount_usd)}</td>
+      <td class="num">${fmt.compact(s.market_cap_usd)}</td>
+      <td>${esc(chainName(s.chain))}</td>
+      <td>${s.decision === 'copy' ? '<span class="chip gain">copiado</span>' : '<span class="chip">ignorado</span>'}</td>
+      <td class="wrap muted">${esc(s.reason || '')}</td>
+    </tr>`,
+    )
+    .join('');
+  setHTML(
+    $('#card-signals .body'),
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Hora</th><th>Alvo</th><th>Moeda</th><th class="num">Compra do alvo</th><th class="num">MC</th><th>Rede</th><th>Decisão</th><th>Motivo</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="empty">Nenhuma compra dos alvos ainda. Cada compra aparece aqui, copiada ou com o motivo de não ter sido.</div>`,
+  );
+}
+
+function renderHistory() {
+  const rows = S.history
+    .map((p) => {
+      const pnlPct = p.cost_usd && p.pnl_usd !== null ? (p.pnl_usd / p.cost_usd) * 100 : null;
+      let total = '';
+      try {
+        const l = JSON.parse(p.latency || '{}');
+        total = l.signal_to_fill ? fmt.dur(l.signal_to_fill) : '';
+      } catch {}
+      return `<tr>
+        <td>${fmt.time(p.opened_at)}</td>
+        <td>${coinLink(p.mint, p.symbol || fmt.short(p.mint))}</td>
+        <td><span class="chip ${p.mode === 'live' ? 'loss' : 'info'}">${p.mode === 'live' ? 'real' : 'papel'}</span></td>
+        <td class="num">${fmt.usd(p.cost_usd)}</td>
+        <td class="num">${fmt.usd(p.proceeds_usd)}</td>
+        <td class="num ${p.pnl_usd > 0 ? 'gain' : p.pnl_usd < 0 ? 'loss' : ''}">${fmt.signed(p.pnl_usd)}</td>
+        <td class="num ${pnlPct > 0 ? 'gain' : pnlPct < 0 ? 'loss' : ''}">${fmt.pct(pnlPct)}</td>
+        <td>${esc(EXIT[p.exit_reason] || '')}</td>
+        <td>${p.closed_at ? fmt.dur(p.closed_at - p.opened_at) : ''}</td>
+        <td>${esc(STATUS[p.status] || p.status)}</td>
+        <td class="num">${total}</td>
+        <td class="wrap muted">${esc(p.error || '')}</td>
+      </tr>`;
+    })
+    .join('');
+  setHTML(
+    $('#card-history .body'),
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Aberta</th><th>Moeda</th><th>Modo</th><th class="num">Custo</th><th class="num">Saída</th><th class="num">Resultado</th><th class="num">%</th><th>Motivo</th><th>Duração</th><th>Status</th><th class="num">Sinal→compra</th><th>Obs.</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="empty">Nenhuma operação ainda.</div>`,
+  );
+}
+
+// ── health and log ────────────────────────────────────────────────────
+
+function renderHealth() {
+  skeleton('#card-health', `<div id="health-main"></div><div class="row"><button class="btn" data-action="health">Testar painel de negociação</button><button class="btn ghost" data-action="browser-open">Abrir Chrome do bot</button></div><div id="health-checks"></div>`);
+  const f = S.feed;
+  const line = (name, x) =>
+    x
+      ? `<div><span>${name}</span><b>${Math.round(x.msgsPerSec)}/s · ${Math.round(x.kibPerSec)} KiB/s</b><div class="muted">${x.reconnects} reconexões${x.handlerErrors ? ` · ${x.handlerErrors} erros` : ''}</div></div>`
+      : `<div><span>${name}</span><b class="muted">—</b></div>`;
+  const gbDay = (((f.solana?.kibPerSec || 0) + (f.evm?.kibPerSec || 0)) * 86400) / 1024 / 1024;
+  const b = S.browser;
+  const session = b.sessionExpiresAt ? `sessão salva até ${new Date(b.sessionExpiresAt).toLocaleDateString('pt-BR')}` : '';
+  setHTML(
+    $('#health-main'),
+    `<div class="kv">
+      ${line('Feed Solana', f.solana)}
+      ${line('Feed EVM', f.evm)}
+      <div><span>Banda estimada</span><b>${gbDay.toFixed(0)} GB/dia</b></div>
+      <div><span>Mensagens lidas</span><b>${fmt.compact(f.counters.solMsgs + f.counters.evmMsgs)}</b><div class="muted">${fmt.compact(f.counters.parsed)} abertas · ${f.counters.unparsed} ilegíveis · ${f.counters.targetTrades} dos alvos</div></div>
+      <div><span>Consultas REST</span><b>${f.api.calls}</b><div class="muted">${f.api.throttled} limitadas${f.api.pausedFor ? ` · pausa ${Math.round(f.api.pausedFor / 1000)} s` : ''}</div></div>
+      <div><span>Chrome do bot</span><b>${esc(b.status)}${b.loggedIn ? ' · logado' : b.loggedIn === false ? ' · sem login' : ''}</b><div class="muted mono">${esc(b.address || '')}</div><div class="muted">${esc(session)}</div></div>
+    </div>`,
+  );
+  const h = S.health;
+  setHTML(
+    $('#health-checks'),
+    h
+      ? `<ul class="checks">${h.checks.map((c) => `<li><span class="mark ${c.ok ? 'gain' : c.detail === 'requer login' ? 'warn' : 'loss'}">${c.ok ? '✓' : c.detail === 'requer login' ? '!' : '✗'}</span><span>${esc(c.name)}</span><span class="muted">${esc(c.detail)}</span></li>`).join('')}</ul><div class="muted" style="margin-top:6px">testado às ${fmt.time(h.at)}</div>`
+      : '<div class="muted" style="margin-top:8px">Ainda não testei o painel de negociação.</div>',
+  );
+}
+
+function appendLog(line) {
+  const pre = $('#log');
+  const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+  const div = document.createElement('div');
+  div.className = line.level;
+  div.textContent = `${fmt.time(line.at)}  ${line.message}`;
+  pre.appendChild(div);
+  while (pre.childNodes.length > 300) pre.removeChild(pre.firstChild);
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+// ── settings ──────────────────────────────────────────────────────────
+
+function fieldInput(f, value) {
+  const id = `set-${f.key}`;
+  if (f.key === 'MODE') {
+    return `<span><b>${value === 'live' ? 'Real' : 'Papel'}</b> <button class="btn small ${value === 'live' ? '' : 'danger'}" data-action="mode">${value === 'live' ? 'Voltar para papel' : 'Ligar modo real'}</button></span>`;
+  }
+  if (f.type === 'boolean') return `<label class="switch"><input type="checkbox" id="${id}" data-key="${f.key}" ${value ? 'checked' : ''}><span></span></label>`;
+  if (f.type === 'enum') return `<select id="${id}" data-key="${f.key}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+  if (f.type === 'number') return `<input type="number" id="${id}" data-key="${f.key}" value="${esc(value)}" ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} step="${f.step ?? 'any'}">`;
+  const list = f.suggestions ? `<datalist id="${id}-list">${f.suggestions.map((s) => `<option value="${esc(s.value)}">${esc(s.label)}</option>`).join('')}</datalist>` : '';
+  return `<input type="text" id="${id}" data-key="${f.key}" value="${esc(value)}" ${f.suggestions ? `list="${id}-list"` : ''} class="wide" spellcheck="false">${list}`;
+}
+
+function buildSettings() {
+  const { fields, groups, values } = S.settings;
+  const html = Object.entries(groups)
+    .map(([g, label]) => {
+      const fs = fields.filter((f) => f.group === g);
+      if (!fs.length) return '';
+      return `<div class="group"><h3>${esc(label)}</h3>${fs
+        .map((f) => `<div class="field" data-field="${f.key}"><label for="set-${f.key}">${esc(f.label)}${f.zeroOff ? '<span class="zero">0 = desligado</span>' : ''}</label>${fieldInput(f, values[f.key])}<div class="help">${esc(f.help)}</div></div>`)
+        .join('')}</div>`;
+    })
+    .join('');
+  $('#card-settings .body').innerHTML = `<div class="settings">${html}</div>`;
+  settingsBuilt = true;
+}
+
+// Values change under the form (another tab, the engine itself); I update
+// every field except the one I am typing in.
+function renderSettingsValues() {
+  if (!settingsBuilt) return buildSettings();
+  const v = S.settings.values;
+  for (const el of document.querySelectorAll('#card-settings [data-key]')) {
+    if (el === document.activeElement) continue;
+    const val = v[el.dataset.key];
+    if (el.type === 'checkbox') el.checked = !!val;
+    else if (String(el.value) !== String(val)) el.value = val;
+  }
+  const modeField = $('#card-settings [data-field="MODE"]');
+  if (modeField) {
+    const f = S.settings.fields.find((x) => x.key === 'MODE');
+    modeField.innerHTML = `<label>${esc(f.label)}</label>${fieldInput(f, v.MODE)}<div class="help">${esc(f.help)}</div>`;
+  }
+}
+
+async function saveSetting(el) {
+  const key = el.dataset.key;
+  const value = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+  const field = el.closest('.field');
+  try {
+    await post('/api/settings', { [key]: value });
+    field?.classList.remove('error');
+    toast('Salvo');
+  } catch (e) {
+    field?.classList.add('error');
+    toast(e.message, true);
+  }
+}
+
+// ── actions ───────────────────────────────────────────────────────────
+
+async function modeDialog() {
+  if (S.mode === 'live') {
+    await act(() => post('/api/mode', { mode: 'paper' }), 'Modo papel');
+    return;
+  }
+  const ok = await confirmDialog(
+    'Ligar o modo REAL?',
+    `<p>A partir de agora o bot <b>clica em Comprar e em Vender</b> no pump.fun, no Chrome do bot, com o saldo real da carteira (MAX = tudo).</p>
+     <p class="muted">Confira antes: Chrome do bot logado, painel testado em Saúde, saldo no pump.fun. O botão "Vender agora" sempre vence. Resgates para a Phantom continuam manuais: quando um for devido, paro de entrar até você retirar.</p>`,
+    'Ligar modo real',
+    true,
+  );
+  if (ok) await act(() => post('/api/mode', { mode: 'live', confirm: true }), 'Modo REAL ligado');
+}
+
+const ACTIONS = {
+  track: () =>
+    act(
+      () => post('/api/track', { size: Number($('#trk-size')?.value || S.settings.values.TRACK_SIZE), period: $('#trk-period')?.value, sort: $('#trk-sort')?.value }),
+      (r) => `Top ${r.count} fixado`,
+    ),
+  sell: () => act(() => post('/api/sell'), (r) => r.message),
+  sweep: async () => {
+    const excess = S.bank.balance_usd - S.bank.base;
+    if (excess <= 0) return toast('Nada acima da base para resgatar');
+    if (await confirmDialog('Resgatar agora?', `<p>Mandar <b>${fmt.usd(excess)}</b> (tudo acima da base de ${fmt.usd(S.bank.base)}) para a Phantom${S.mode === 'paper' ? ' — simulado' : ''}.</p>`, 'Resgatar')) {
+      await act(() => post('/api/sweep'), 'Resgate registrado');
+    }
+  },
+  'sweep-confirm': () => act(() => post('/api/sweep/confirm'), 'Resgate confirmado'),
+  'sweep-ignore': () => act(() => post('/api/sweep/ignore'), 'Resgate ignorado'),
+  'bank-reset': async () => {
+    if (await confirmDialog('Zerar a banca de papel?', `<p>O saldo de papel volta para a base (${fmt.usd(S.bank.base)}) e o saldo Phantom simulado zera. O histórico fica.</p>`, 'Zerar')) {
+      await act(() => post('/api/bank/reset'), 'Banca de papel reiniciada');
+    }
+  },
+  'browser-open': () => act(() => post('/api/browser/open'), 'Chrome do bot aberto'),
+  health: () => act(() => post('/api/health'), 'Painel testado'),
+  triage: () => act(() => post('/api/triage'), 'Triagem iniciada'),
+  mode: modeDialog,
+  'target-add': () => act(() => post('/api/targets/add', { address: $('#add-addr')?.value || '' }), 'Carteira adicionada'),
+  'target-pause': (el) => act(() => post('/api/targets/pause', { id: Number(el.dataset.id), paused: el.dataset.paused === '1' })),
+  'target-remove': async (el) => {
+    if (await confirmDialog('Remover alvo?', '<p>Ele sai da lista atual. Rastrear de novo pode trazê-lo de volta.</p>', 'Remover')) {
+      await act(() => post('/api/targets/remove', { id: Number(el.dataset.id) }));
+    }
+  },
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (el && ACTIONS[el.dataset.action] && !el.disabled) {
+    e.preventDefault();
+    ACTIONS[el.dataset.action](el);
+  }
+  if (e.target.closest('#mode-pill')) modeDialog();
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.matches?.('#card-settings [data-key]')) saveSetting(el);
+});
+
+$('#btn-pause').addEventListener('click', () => S && act(() => post('/api/pause', { paused: !S.paused })));
+
+$('#btn-theme').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem('memepump-theme', next);
+  } catch {}
+});
+
+function render() {
+  renderPills();
+  renderBanner();
+  renderBank();
+  renderPosition();
+  renderTargets();
+  renderSignals();
+  renderHistory();
+  renderHealth();
+  renderSettingsValues();
+  if (!logBuilt) {
+    logBuilt = true;
+    $('#log').textContent = '';
+    for (const l of S.logs) appendLog(l);
+  }
+}
+
+// Ages and "last message" times move on their own.
+setInterval(() => {
+  if (!S) return;
+  renderPills();
+  if (S.position) renderPosition();
+}, 1000);
+
+connect();
