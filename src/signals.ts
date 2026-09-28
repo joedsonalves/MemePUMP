@@ -27,6 +27,11 @@ export function decide(trade: Trade, ctx: GateContext): Decision {
   const s = ctx.settings;
   if (trade.side !== 'buy') return { copy: false, reason: 'não é compra' };
   if (ctx.target.paused) return { copy: false, reason: 'alvo pausado' };
+  // A creator buying its own coin at launch is not a trader choosing a coin;
+  // on 2026-09-28 that buy was followed by the creator's dump within seconds.
+  if (s.SKIP_CREATOR_BUYS && trade.creator && trade.creator.toLowerCase() === trade.trader.toLowerCase()) {
+    return { copy: false, reason: 'alvo é o criador da moeda (compra do dev)' };
+  }
   if (s.MIN_TARGET_BUY_USD > 0 && trade.amountUsd < s.MIN_TARGET_BUY_USD) {
     return { copy: false, reason: `abaixo do mínimo (${usd(trade.amountUsd)} < ${usd(s.MIN_TARGET_BUY_USD)})` };
   }
