@@ -15,6 +15,16 @@ bankroll into that coin through the pump.fun web app (**Compra → MAX → Buy**
 and sell everything at +10% (**Venda rápida 100%**). The product is
 `PRD.md` at the root of the repository, outside this vault.
 
+Since the night of 2026-09-28 there is a **second entry**, chosen with
+`STRATEGY` (the COPYTRADE / SELO VERDE pill in the header). On the **green
+seal** the bot copies nobody: it buys, all in, a coin the moment pump.fun
+adds it to the curated list behind the green check, once the feed shows the
+coin trading. Exits, stops and bank are the same as a copy —
+[[ADR 009 - A second entry, the green seal]]. The seal list is read every
+10 s on both entries. The first read (543 coins, 22:50) is the baseline and
+is never bought. On copytrade, sealed coins are only recorded in the "Selo
+verde" card.
+
 ## How it runs
 
 - started **by hand** with `start.bat`, never on boot; it refuses a second
@@ -59,7 +69,7 @@ Ports on this machine: MemeOmega 8500 · MemeSol 8600 · Memetic 8700 ·
   **DEGEN4LIFECHUDS** 5, −$4.36 · **megz0101** 2, +$3.24 · **gr3gor14n** 1,
   +$246.79. Without xanse the day would be +$165.76: dropping wallets like
   that one is what the triage is for.
-- 85 pull requests merged, 127 tests, all offline. Run them with
+- 99 pull requests merged, 145 tests, all offline. Run them with
   `npm test` (or `test.bat`): a bare `node --test` also walks into
   `data/chrome-profile` and runs the test files of a Chrome extension there.
 - The pump.fun wallet holds $0, so live cannot trade yet.

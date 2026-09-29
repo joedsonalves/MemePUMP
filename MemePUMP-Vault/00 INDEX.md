@@ -25,6 +25,7 @@ does not transfer between them without checking.**
 - [[ADR 006 - A live sweep waits for me]]
 - [[ADR 007 - A 25% stop, and a trailing measured on the stake]]
 - [[ADR 008 - Rules first, then Claude]]
+- [[ADR 009 - A second entry, the green seal]]
 
 ## Measurements
 
