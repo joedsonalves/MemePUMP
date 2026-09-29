@@ -102,6 +102,15 @@ test('the history names the wallet I copied, even after its list was replaced', 
   const pos = new Positions(store);
   pos.create({ signal_id: null, mode: 'paper', chain: 'solana', mint: 'M', symbol: 'SCAR', name: '', target_sol: 'GLADEY', day: '2026-09-28', opened_at: T0 });
   assert.equal(pos.history(1)[0]?.target_name, 'Gladey');
+  assert.equal(pos.history(1)[0]?.strategy, 'copy', 'a copy unless said otherwise');
+});
+
+test('a position from the green seal has no target and says where it came from', () => {
+  const pos = new Positions(tempStore());
+  const p = pos.create({ signal_id: null, mode: 'paper', chain: 'solana', mint: 'M', symbol: 'goon', name: '', target_sol: null, strategy: 'verified', day: '2026-09-28', opened_at: T0 });
+  assert.equal(p.strategy, 'verified');
+  assert.equal(p.target_sol, null);
+  assert.equal(pos.history(1)[0]?.target_name, null);
 });
 
 test('a sell that failed puts the position back to open with the reason', () => {
