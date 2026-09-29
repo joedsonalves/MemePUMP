@@ -71,6 +71,31 @@ wallet: see [[The open positions list shows gifts as buys]].
 - EVM: `https://pump.fun/coin/<0x address, lowercase>` — no chain parameter
 - The profile adds `?highlight_holder=<wallet>`; harmless
 
+## The green seal (verified coin)
+
+`GET https://frontend-api-v3.pump.fun/coins/top-tokens/mints` — an array of
+mints, public, no login. A coin shows the green seal (`CoinVerifiedBadge`,
+tooltip key `web.common.verified_coin`) exactly when its mint is on this
+list (`useIsTopToken`). The page reads it again every 60 s.
+
+- `?sortOrder=market_cap` or `volume_1_hr` only reorders. Without it the
+  order is **admin-curated**, and membership is the same in every order.
+- On 2026-09-28 there were **543** mints: SOL, USDC, USDT, cbBTC, WBNB, 104 EVM
+  addresses, established memes, and coins a few days old worth $195k to $78M.
+  155 were launched on pump.fun. HOOKED was not: it is `non_launchpad`,
+  created elsewhere at 17:03 and added near the end (index 540).
+- Being on the list also switches off the site's "unverified launcher"
+  warning. The coin's own `verified` field is **false** even for list
+  members, so it is not what draws the seal.
+- There is no "added at" field. To see new seals, keep the previous list and
+  diff: the tail of the curated order has held the most recent additions.
+- The seal separates the real coin from its copies: the market-cap board
+  listed an unverified "COLLECT" at $387M while the real COLLECT, on the
+  list, was worth $4.2M.
+- Coin details: `GET frontend-api-v3 …/coins-v2/<mint>` for coins in
+  pump.fun's registry. It answered 404 for HOOKED; the coin page's embedded
+  record has it.
+
 ## The realtime feed
 
 See [[The realtime feed, measured]]. The connection settings are read from
