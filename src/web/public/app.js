@@ -57,8 +57,10 @@ const fmt = {
   },
 };
 
-const CHAINS = { solana: 'Solana', 'eip155:1': 'Ethereum', 'eip155:8453': 'Base', 'eip155:56': 'BSC' };
+const CHAINS = { solana: 'Solana', 'eip155:1': 'Ethereum', 'eip155:8453': 'Base', 'eip155:56': 'BSC', evm: 'EVM' };
 const chainName = (c) => CHAINS[c] || c || '—';
+// pump.fun's green seal, drawn small for the header pill.
+const SEAL_ICON = `<svg class="seal" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5l2.6 1.9 3.2-.2 1 3 2.7 1.8-1 3 1 3-2.7 1.8-1 3-3.2-.2L12 22.5l-2.6-1.9-3.2.2-1-3-2.7-1.8 1-3-1-3 2.7-1.8 1-3 3.2.2z"/><path d="M8 12.2l2.7 2.7L16.2 9.4" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const EXIT = { tp: 'take profit', trail: 'trailing stop', sl: 'stop loss', time: 'tempo máximo', manual: 'venda manual', target_sold: 'alvo vendeu' };
 const STATUS = { opening: 'comprando', open: 'aberta', closing: 'vendendo', closed: 'fechada', failed: 'falhou' };
 
@@ -192,6 +194,12 @@ function renderPills() {
           ? `<span class="pill wait"><span class="dot"></span>Chrome abrindo…</span>`
           : `<span class="pill bad" title="${esc(b.lastError)}"><span class="dot"></span>Chrome fechado</span>`;
   setHTML($('#mode-slot'), S.mode === 'live' ? `<span class="pill mode-live" id="mode-pill" title="Clique para voltar ao papel">REAL</span>` : `<span class="pill mode-paper" id="mode-pill" title="Clique para ligar o modo real">PAPEL</span>`);
+  setHTML(
+    $('#strategy-slot'),
+    S.strategy === 'verified'
+      ? `<span class="pill strat-seal" id="strategy-pill" title="Entrada: selo verde. Clique para voltar ao copytrade">${SEAL_ICON} SELO VERDE</span>`
+      : `<span class="pill strat-copy" id="strategy-pill" title="Entrada: copytrade. Clique para trocar para o selo verde">COPYTRADE</span>`,
+  );
   setHTML($('#pills'), [
     S.paused ? `<span class="pill wait"><span class="dot"></span>PAUSADO</span>` : '',
     offline ? `<span class="pill bad"><span class="dot"></span>painel sem conexão</span>` : '',
@@ -211,7 +219,7 @@ function renderBanner() {
       <button class="btn small primary" data-action="sweep-confirm">Já retirei</button>
       <button class="btn small" data-action="sweep-ignore">Ignorar</button>`);
   }
-  if (!S.targets.list.length) parts.push(`<span>Nenhum alvo fixado. Rastreie o ranking para começar.</span><button class="btn small primary" data-action="track">Rastrear top ${esc(S.settings.values.TRACK_SIZE)}</button>`);
+  if (S.strategy === 'copy' && !S.targets.list.length) parts.push(`<span>Nenhum alvo fixado. Rastreie o ranking para começar.</span><button class="btn small primary" data-action="track">Rastrear top ${esc(S.settings.values.TRACK_SIZE)}</button>`);
   const needsBrowser = S.mode === 'live' || S.settings.values.PAPER_USES_BROWSER;
   if (needsBrowser && !(S.browser.status === 'connected' && S.browser.loggedIn)) {
     parts.push(`<span>O Chrome do bot ${S.browser.status === 'connected' ? 'está aberto mas <b>sem login</b>: entre no pump.fun nele uma vez (Google)' : 'não está aberto'}.</span><button class="btn small" data-action="browser-open">Abrir Chrome do bot</button>`);
@@ -261,7 +269,7 @@ function latencyChips(json) {
   } catch {
     return '';
   }
-  const names = { block_to_signal: 'bloco→sinal', profile_check: 'perfil', browser: 'Chrome', page: 'página', max: 'MAX', click: 'clique', confirm: 'confirmação', price: 'preço', signal_to_fill: 'sinal→compra', total: 'execução' };
+  const names = { block_to_signal: 'bloco→sinal', seal_wait: 'selo→preço', profile_check: 'perfil', browser: 'Chrome', page: 'página', max: 'MAX', click: 'clique', confirm: 'confirmação', price: 'preço', signal_to_fill: 'sinal→compra', total: 'execução' };
   return Object.entries(l)
     .filter(([k]) => names[k])
     .map(([k, v]) => `<span class="chip" title="${esc(k)}">${names[k]} ${fmt.dur(v)}</span>`)
@@ -295,8 +303,17 @@ function renderPosition() {
   skeleton('#card-position', `<div id="pos-main"></div><div class="row" id="pos-actions"></div>`);
   const p = S.position;
   if (!p) {
-    const n = S.targets.list.filter((t) => !t.paused).length;
-    setHTML($('#pos-main'), `<div class="empty">Sem posição — vigiando <b>${n}</b> ${n === 1 ? 'alvo' : 'alvos'} em tempo real.<br><span class="muted">Compra de alvo ≥ ${fmt.usd(S.settings.values.MIN_TARGET_BUY_USD, 0)} → entro com tudo, saio a +${esc(S.settings.values.TAKE_PROFIT_PCT)}%.</span></div>`);
+    const v = S.settings.values;
+    const exit = v.EXIT_MODE === 'trailing' ? `o trailing arma em +${esc(v.TAKE_PROFIT_PCT)}%` : `saio a +${esc(v.TAKE_PROFIT_PCT)}%`;
+    if (S.strategy === 'verified') {
+      setHTML(
+        $('#pos-main'),
+        `<div class="empty">Sem posição — esperando uma moeda ganhar o selo verde.<br><span class="muted">Lista com ${S.seal.size || '—'} moedas, lida a cada ${esc(S.seal.pollSec)} s → entro com tudo quando o feed mostrar a moeda negociando; ${exit}.</span></div>`,
+      );
+    } else {
+      const n = S.targets.list.filter((t) => !t.paused).length;
+      setHTML($('#pos-main'), `<div class="empty">Sem posição — vigiando <b>${n}</b> ${n === 1 ? 'alvo' : 'alvos'} em tempo real.<br><span class="muted">Compra de alvo ≥ ${fmt.usd(v.MIN_TARGET_BUY_USD, 0)} → entro com tudo; ${exit}.</span></div>`);
+    }
     setHTML($('#pos-actions'), '');
     return;
   }
@@ -305,7 +322,7 @@ function renderPosition() {
     <span class="chip ${p.mode === 'live' ? 'loss' : 'info'}">${p.mode === 'live' ? 'real' : 'papel'}</span>
     <span class="chip">${esc(chainName(p.chain))}</span>
     <span class="chip">${esc(STATUS[p.status] || p.status)}</span>
-    <span class="muted">copiando ${profileLink(p.target_sol, target?.username || '')}</span></div>`;
+    ${p.strategy === 'verified' ? '<span class="chip gain">selo verde</span>' : `<span class="muted">copiando ${profileLink(p.target_sol, target?.username || '')}</span>`}</div>`;
   if (p.status === 'opening') {
     setHTML($('#pos-main'), `${head}<div class="row"><span class="spinner"></span> Comprando… ${fmt.ago(p.opened_at)}</div>`);
     setHTML($('#pos-actions'), `<button class="btn danger" data-action="sell">Vender assim que entrar</button>`);
@@ -630,7 +647,7 @@ function renderHistory() {
       return `<tr>
         <td>${fmt.time(p.opened_at)}</td>
         <td>${coinLink(p.mint, p.symbol || fmt.short(p.mint))}</td>
-        <td>${profileLink(p.target_sol, p.target_name || '')}</td>
+        <td>${p.strategy === 'verified' ? '<span class="chip gain">selo verde</span>' : profileLink(p.target_sol, p.target_name || '')}</td>
         <td><span class="chip ${p.mode === 'live' ? 'loss' : 'info'}">${p.mode === 'live' ? 'real' : 'papel'}</span></td>
         <td class="num">${fmt.usd(p.cost_usd)}</td>
         <td class="num">${fmt.usd(p.proceeds_usd)}</td>
@@ -649,6 +666,63 @@ function renderHistory() {
     rows
       ? `<div class="table-wrap"><table><thead><tr><th>Aberta</th><th>Moeda</th><th>Alvo</th><th>Modo</th><th class="num">Custo</th><th class="num">Saída</th><th class="num">Resultado</th><th class="num">%</th><th>Motivo</th><th>Duração</th><th>Status</th><th class="num">Sinal→compra</th><th>Obs.</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<div class="empty">Nenhuma operação ainda.</div>`,
+  );
+}
+
+// ── the green seal ────────────────────────────────────────────────────
+
+const ARRIVAL = {
+  fresh: '<span class="chip info">nova</span>',
+  late: '<span class="chip warn" title="Entrou enquanto eu não lia a lista">após pausa</span>',
+  flood: '<span class="chip warn" title="Muitas de uma vez: a lista foi reorganizada">reorganização</span>',
+};
+
+// Today's times plain, older ones with the date.
+function when(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString() ? fmt.time(ts) : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+// Every coin that got the seal after my first read of the list, what it was
+// worth then, and what I did about it — on both entries.
+function renderSeal() {
+  skeleton('#card-seal', `<div id="seal-status"></div><div id="seal-table" style="margin-top:10px"></div>`);
+  const z = S.seal;
+  const status = [
+    z.strategy === 'verified'
+      ? '<b class="gain">Entrada ativa: compro cada moeda que ganhar o selo.</b>'
+      : '<b>Entrada em copytrade:</b> <span class="muted">só registro as moedas que ganham o selo.</span>',
+    z.pollSec > 0
+      ? `<span class="muted">Lista com <b>${z.size || '—'}</b> moedas · lida a cada ${esc(z.pollSec)} s · última leitura há ${z.lastOkAt ? fmt.ago(z.lastOkAt) : '—'}</span>`
+      : '<span class="warn">Leitura da lista desligada (0 s)</span>',
+    z.since ? `<span class="muted">${z.newcomers} ${z.newcomers === 1 ? 'ganhou' : 'ganharam'} o selo desde ${when(z.since)} · ${z.bought} ${z.bought === 1 ? 'comprada' : 'compradas'}</span>` : '',
+    z.entering ? '<span class="spinner"></span> entrando numa moeda do selo…' : '',
+    z.lastError ? `<span class="loss">${esc(z.lastError)}</span>` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  setHTML($('#seal-status'), status);
+  const rows = z.recent
+    .map(
+      (r) => `<tr>
+      <td>${when(r.first_seen_at)}</td>
+      <td>${coinLink(r.mint, r.symbol || fmt.short(r.mint))}</td>
+      <td>${esc(chainName(r.chain))}</td>
+      <td class="num">${r.market_cap_usd ? fmt.compact(r.market_cap_usd) : '—'}</td>
+      <td class="num">${r.liquidity_usd ? fmt.compact(r.liquidity_usd) : '—'}</td>
+      <td>${r.coin_created_at ? fmt.ago(r.coin_created_at, r.first_seen_at) : '—'}</td>
+      <td>${ARRIVAL[r.origin] ?? esc(r.origin)}</td>
+      <td>${r.decision === 'buy' ? '<span class="chip gain">comprada</span>' : r.decision === 'skip' ? '<span class="chip">ignorada</span>' : '<span class="chip info">avaliando</span>'}</td>
+      <td class="wrap muted">${esc(r.reason || '')}</td>
+    </tr>`,
+    )
+    .join('');
+  setHTML(
+    $('#seal-table'),
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Selo às</th><th>Moeda</th><th>Rede</th><th class="num">MC</th><th class="num">Liquidez</th><th>Idade no selo</th><th>Chegada</th><th>Decisão</th><th>Motivo</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="empty">${z.since ? 'Nenhuma moeda ganhou o selo desde a primeira leitura da lista.' : 'A lista ainda não foi lida.'}</div>`,
   );
 }
 
@@ -773,6 +847,22 @@ async function modeDialog() {
   if (ok) await act(() => post('/api/mode', { mode: 'live', confirm: true }), 'Modo REAL ligado');
 }
 
+// Switching the entry changes what makes the bot buy, so I say it in full
+// before it happens; in live mode the button is red.
+async function strategyDialog() {
+  const toSeal = S.strategy !== 'verified';
+  const ok = await confirmDialog(
+    toSeal ? 'Trocar a entrada para o selo verde?' : 'Voltar para o copytrade?',
+    toSeal
+      ? `<p>Paro de copiar os alvos e passo a comprar, com tudo, cada moeda que ganhar o selo verde do pump.fun, assim que o feed mostrar a moeda negociando.</p>
+         <p class="muted">Trailing, stops, banca e resgates continuam iguais; uma posição aberta segue até a saída. ${S.mode === 'live' ? '<b class="loss">O modo é REAL.</b>' : 'O modo é papel.'}</p>`
+      : '<p>Volto a copiar as compras dos alvos. As moedas que ganharem o selo continuam registradas no card Selo verde.</p>',
+    toSeal ? 'Usar o selo verde' : 'Voltar ao copytrade',
+    toSeal && S.mode === 'live',
+  );
+  if (ok) await act(() => post('/api/settings', { STRATEGY: toSeal ? 'verified' : 'copy' }), toSeal ? 'Entrada: selo verde' : 'Entrada: copytrade');
+}
+
 const ACTIONS = {
   track: () =>
     act(
@@ -830,6 +920,7 @@ document.addEventListener('click', (e) => {
     ACTIONS[el.dataset.action](el);
   }
   if (e.target.closest('#mode-pill')) modeDialog();
+  if (e.target.closest('#strategy-pill')) strategyDialog();
 });
 
 document.addEventListener('change', (e) => {
@@ -862,6 +953,7 @@ function render() {
   renderTriage();
   renderSignals();
   renderHistory();
+  renderSeal();
   renderCalendar();
   const sig = calSignature();
   if (sig !== cal.sig) {

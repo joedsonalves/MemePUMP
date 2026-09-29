@@ -110,6 +110,9 @@ a:hover { text-decoration: underline; }
 .pill.wait .dot { background: var(--warn); }
 .pill.mode-paper { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, var(--border)); cursor: pointer; }
 .pill.mode-live { color: var(--accent-ink); background: var(--loss); border-color: var(--loss); font-weight: 700; cursor: pointer; }
+.pill.strat-copy { color: var(--text); cursor: pointer; }
+.pill.strat-seal { color: var(--gain); background: var(--gain-bg); border-color: color-mix(in srgb, var(--gain) 45%, var(--border)); font-weight: 700; cursor: pointer; }
+.pill.strat-seal .seal { width: 13px; height: 13px; }
 
 .actions { display: flex; gap: 8px; align-items: center; }
 
