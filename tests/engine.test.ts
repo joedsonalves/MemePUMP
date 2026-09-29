@@ -48,7 +48,7 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-function setup(patch: Record<string, unknown> = {}) {
+function setup(patch: Record<string, unknown> = {}, api: Partial<PumpApi> = {}) {
   const store = tempStore();
   const settings = new Settings(store);
   settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 0, ...patch });
@@ -65,7 +65,7 @@ function setup(patch: Record<string, unknown> = {}) {
   );
   const positions = new Positions(store);
   const bank = new Bank(store, settings);
-  const engine = new Engine({ store, settings, targets, positions, bank, api: {} as PumpApi, market, executor, browser, configs: {} as NatsConfigSource, log });
+  const engine = new Engine({ store, settings, targets, positions, bank, api: api as PumpApi, market, executor, browser, configs: {} as NatsConfigSource, log });
   return { store, settings, engine, positions, bank };
 }
 
@@ -178,4 +178,86 @@ test('pausing stops entries and records why', () => {
   engine.setPaused(true);
   engine.ingestSolana(...wire(A, 'buy', 500, 0.000005));
   assert.equal(recentSignals(store)[0]!.reason, 'bot pausado');
+});
+
+// ── the green seal ─────────────────────────────────────────────────────
+
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const OTHER = 'Ax5dAamJPeuaLpFUzs9FdcpoUhHDcxyjPzxCJQidjups';
+
+// The seal list and the registry, as pump.fun would answer them.
+function sealApi(list: { mints: string[] }): Partial<PumpApi> {
+  return {
+    getTopTokenMints: async () => list.mints,
+    getCoin: async (mint: string) => ({ mint, chain: 'solana', symbol: mint === OTHER ? 'other' : 'goon', name: 'goon', program: 'pump', createdAt: Date.now() - 3_600_000, marketCapUsd: 220_000, liquidityUsd: 40_000, priceUsd: 0.000005, banned: false }),
+  };
+}
+
+test('green seal, end to end in paper: a coin that joins the list is bought all-in once the feed prices it, and +10% sells it', async () => {
+  const list = { mints: [SOL_MINT] };
+  const { engine, positions, bank, store } = setup({ STRATEGY: 'verified' }, sealApi(list));
+  await engine.readSeal();
+  assert.equal(engine.seal.recent().length, 0, 'the list I found on the first read is not news');
+
+  list.mints = [SOL_MINT, MINT];
+  await engine.readSeal();
+  await until(() => engine.seal.get(MINT)?.symbol === 'goon');
+  // The first trade the feed shows prices it; the paper buy fills on the next one.
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.000005));
+  await until(() => positions.current()?.status === 'opening');
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.000005)), 30);
+  await until(() => positions.current()?.status === 'open');
+  const open = positions.current()!;
+  assert.equal(open.strategy, 'verified');
+  assert.equal(open.target_sol, null);
+  assert.equal(open.cost_usd, 100);
+  assert.equal(bank.state().balance_usd, 0, 'all in, like a copy');
+  assert.equal(engine.seal.get(MINT)?.decision, 'buy');
+  assert.equal(engine.seal.get(MINT)?.position_id, open.id);
+
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.0000056));
+  await until(() => positions.current()?.status === 'closing');
+  setTimeout(() => engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.0000056)), 30);
+  await until(() => positions.current() === undefined);
+  assert.equal(positions.get(open.id)?.exit_reason, 'tp');
+
+  // On this entry a target's buy is kept, not copied.
+  engine.ingestSolana(...wire(A, 'buy', 500, 0.00002, OTHER));
+  assert.equal(recentSignals(store)[0]!.reason, 'entrada em selo verde: não copio alvos');
+});
+
+test('a sealed coin the feed never prices is not bought, and says why', async () => {
+  const list = { mints: [SOL_MINT] };
+  const { engine, positions } = setup({ STRATEGY: 'verified', VERIFIED_PRICE_WAIT_SEC: 1 }, sealApi(list));
+  await engine.readSeal();
+  list.mints = [SOL_MINT, MINT];
+  await engine.readSeal();
+  await until(() => engine.seal.get(MINT)?.decision === 'skip', 3000);
+  assert.match(engine.seal.get(MINT)?.reason ?? '', /sem negociação no feed em 1 s/);
+  assert.equal(positions.current(), undefined);
+});
+
+test('on copytrade a coin that gets the seal is only recorded', async () => {
+  const list = { mints: [SOL_MINT] };
+  const { engine, positions } = setup({}, sealApi(list));
+  await engine.readSeal();
+  list.mints = [SOL_MINT, MINT];
+  await engine.readSeal();
+  await until(() => engine.seal.get(MINT)?.decision === 'skip');
+  assert.equal(engine.seal.get(MINT)?.reason, 'entrada em copytrade: só registro');
+  assert.equal(positions.current(), undefined);
+});
+
+test('two coins sealed in the same read make one position; the other is skipped with its reason', async () => {
+  const list = { mints: [SOL_MINT] };
+  const { engine, positions } = setup({ STRATEGY: 'verified' }, sealApi(list));
+  await engine.readSeal();
+  list.mints = [SOL_MINT, MINT, OTHER];
+  await engine.readSeal();
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.000005));
+  engine.ingestSolana(...wire(STRANGER, 'buy', 3, 0.00002, OTHER));
+  await until(() => engine.seal.get(OTHER)?.decision === 'skip');
+  assert.equal(engine.seal.get(OTHER)?.reason, 'em posição');
+  await until(() => positions.current()?.status === 'open');
+  assert.equal(positions.current()?.mint, MINT);
 });

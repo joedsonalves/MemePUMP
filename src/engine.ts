@@ -1,7 +1,8 @@
-// The engine: the feed comes in, a target's buy passes the gates or is
-// skipped with its reason, the executor enters, every trade of the coin
-// prices the position, and an exit rule or my own button takes it out.
-// Then the bank checks the ceiling and the day, and it all starts again.
+// The engine: the feed comes in, a target's buy — or, on the other entry, a
+// coin getting pump.fun's green seal — passes the gates or is skipped with
+// its reason, the executor enters, every trade of the coin prices the
+// position, and an exit rule or my own button takes it out. Then the bank
+// checks the ceiling and the day, and it all starts again.
 import { EventEmitter } from 'node:events';
 import { dayKey } from './clock.ts';
 import { TRIAGE_DIR } from './config.ts';
@@ -17,12 +18,13 @@ import type { Logger } from './log.ts';
 import type { Market } from './market.ts';
 import type { Executor } from './executor.ts';
 import { EXIT_LABELS, evaluateExit, pnlPct, trailState, valueUsd, type ExitReason, type PositionRow, type Positions } from './positions.ts';
-import type { PumpApi } from './pumpapi.ts';
+import type { CoinInfo, PumpApi } from './pumpapi.ts';
 import type { Settings } from './settings.ts';
 import { decide, entriesToday, markSignal, recordSignal, type SignalRow } from './signals.ts';
 import type { Store } from './store.ts';
 import { resolveEvmAddresses, type TargetIndex, type TargetRow, type Targets } from './targets.ts';
 import { gatherEvidence, ruleVerdict, runTriage, saveTriageRun, verdicts, type Runner, type TriagePick, type TriageResult, type WalletEvidence } from './triage.ts';
+import { chainOfMint, decideSeal, SealWatcher, type SealCoin } from './verified.ts';
 
 export interface EngineDeps {
   store: Store;
@@ -46,6 +48,32 @@ export interface TriageState {
   step: string;
   last: (TriageResult & { at: number }) | null;
   error: string;
+}
+
+// One entry, whichever reason to buy is behind it: a target's buy or a coin
+// that got the green seal. Everything after the decision is the same.
+interface Entry {
+  strategy: 'copy' | 'verified';
+  mint: string;
+  chain: string;
+  symbol: string;
+  name: string;
+  targetSol: string | null;
+  signalId: number | null;
+  // The target's own trade, which prices a copy from its first moment.
+  seed?: Trade;
+  // The latest price I have and its block time: the fallback of a paper fill.
+  priceUsd: number;
+  priceAt: number;
+  feeRate: number;
+  day: string;
+  // When the reason to buy reached me.
+  receivedAt: number;
+  latency: Record<string, number>;
+  // A copy's optional second opinion; a reason returned stops the buy.
+  check?: () => Promise<string | null>;
+  onFailed: (reason: string, positionId: number) => void;
+  onFilled: (positionId: number) => void;
 }
 
 const fmtUsd = (n: number) => `US$ ${n.toFixed(2)}`;
@@ -72,6 +100,13 @@ export class Engine extends EventEmitter {
   private lastBalanceAt = 0;
   private lastPriceEmit = 0;
   private myEvmResolved = false;
+  // The green seal: the list watcher, when I last read it, and whether a
+  // sealed coin is on its way in (so a second one waits its turn).
+  readonly seal: SealWatcher;
+  private sealReading = false;
+  private lastSealRead = 0;
+  private sealEntering = false;
+  private sealErrorSaid = '';
   health: { at: number; checks: Check[] } | null = null;
   triage: TriageState = { running: false, step: '', last: null, error: '' };
   counters = { solMsgs: 0, evmMsgs: 0, parsed: 0, unparsed: 0, targetTrades: 0 };
@@ -80,6 +115,7 @@ export class Engine extends EventEmitter {
     super();
     this.d = deps;
     this.now = deps.now ?? Date.now;
+    this.seal = new SealWatcher(deps.store, deps.api, this.now);
     this.refreshIndex();
     this.restore();
   }
@@ -98,10 +134,18 @@ export class Engine extends EventEmitter {
       if (c.EVM_FEED_ENABLED === true) this.evmFeed?.start();
       if (c.EVM_FEED_ENABLED === false) void this.evmFeed?.stop();
       if (c.MY_WALLET_SOL !== undefined) this.myEvmResolved = false;
+      if (c.VERIFIED_POLL_SEC !== undefined) this.lastSealRead = 0;
+      if (c.STRATEGY) {
+        this.d.log.info(`Entrada agora: ${c.STRATEGY === 'verified' ? 'selo verde — compro as moedas que ganham o selo; não copio alvos' : 'copytrade — copio as compras dos alvos'}`, 'strategy');
+        if (c.STRATEGY === 'verified' && !s.get('VERIFIED_POLL_SEC')) this.d.log.warn('A leitura da lista do selo verde está desligada (0 s): nenhuma moeda vai entrar', 'strategy');
+      }
       this.emit('state');
     });
     this.timer = setInterval(() => void this.tick().catch((e) => this.d.log.error(`tick: ${(e as Error).message}`)), 1000);
-    this.d.log.info(`MemePUMP em modo ${s.get('MODE') === 'live' ? 'REAL' : 'PAPEL'}; ${this.idx.sol.size} alvos; banca ${fmtUsd(this.d.bank.state().balance_usd)}`, 'start');
+    this.d.log.info(
+      `MemePUMP em modo ${s.get('MODE') === 'live' ? 'REAL' : 'PAPEL'}; entrada ${s.get('STRATEGY') === 'verified' ? 'selo verde' : `copytrade com ${this.idx.sol.size} alvos`}; banca ${fmtUsd(this.d.bank.state().balance_usd)}`,
+      'start',
+    );
   }
 
   async stop(): Promise<void> {
@@ -220,68 +264,217 @@ export class Engine extends EventEmitter {
     }
   }
 
-  private async enter(t: Trade, target: TargetRow, sig: SignalRow, day: string): Promise<void> {
+  private enter(t: Trade, target: TargetRow, sig: SignalRow, day: string): Promise<void> {
+    return this.enterCoin({
+      strategy: 'copy',
+      mint: t.mint,
+      chain: t.chain,
+      symbol: t.symbol,
+      name: t.name,
+      targetSol: target.sol_address,
+      signalId: sig.id,
+      seed: t,
+      priceUsd: t.priceUsd,
+      priceAt: t.at,
+      feeRate: feeRate(t),
+      day,
+      receivedAt: sig.received_at,
+      latency: { block_to_signal: Math.max(0, sig.received_at - t.at) },
+      check: this.d.settings.get('VERIFY_ON_PROFILE')
+        ? async () => {
+            const verdict = await this.d.api.verifyOnProfile(target.sol_address, t.mint, t.at);
+            if (verdict === 'buy') return null;
+            return verdict === 'receive' ? 'o perfil do alvo mostra RECEBIMENTO, não compra' : 'a compra não apareceu no perfil do alvo';
+          }
+        : undefined,
+      onFailed: (reason, positionId) => markSignal(this.d.store, sig.id, 'skip', `compra não feita: ${reason}`, positionId),
+      onFilled: (positionId) => markSignal(this.d.store, sig.id, 'copy', null, positionId),
+    });
+  }
+
+  private async enterCoin(e: Entry): Promise<void> {
     const s = this.d.settings.all();
     const startedAt = this.now();
-    // The coin is priced from this moment, the target's own trade first.
-    this.d.market.watch(t.mint);
-    this.d.market.onTrade(t);
-    const pos = this.d.positions.create({ signal_id: sig.id, mode: s.MODE, chain: t.chain, mint: t.mint, symbol: t.symbol, name: t.name, target_sol: target.sol_address, day, opened_at: startedAt });
+    // The coin is priced from this moment; a copy starts from the target's own trade.
+    this.d.market.watch(e.mint);
+    if (e.seed) this.d.market.onTrade(e.seed);
+    const pos = this.d.positions.create({ signal_id: e.signalId, mode: s.MODE, chain: e.chain, mint: e.mint, symbol: e.symbol, name: e.name, target_sol: e.targetSol, strategy: e.strategy, day: e.day, opened_at: startedAt });
     this.open = pos;
-    this.livePrice = { priceUsd: t.priceUsd, at: t.at };
+    this.livePrice = { priceUsd: e.priceUsd, at: e.priceAt };
     this.peakPrice = null;
     this.emit('position', pos);
-    const latency: Record<string, number> = { block_to_signal: Math.max(0, sig.received_at - t.at) };
+    const latency: Record<string, number> = { ...e.latency };
+    const label = e.symbol || e.mint.slice(0, 6);
     const fail = (reason: string, extra: Record<string, number> = {}) => {
       this.d.positions.fail(pos.id, reason, { ...latency, ...extra });
-      markSignal(this.d.store, sig.id, 'skip', `compra não feita: ${reason}`, pos.id);
-      this.d.market.unwatch(t.mint);
+      e.onFailed(reason, pos.id);
+      this.d.market.unwatch(e.mint);
       this.open = null;
       this.livePrice = null;
       this.peakPrice = null;
       this.sellAfterFill = false;
-      this.d.log.warn(`Não entrei em ${t.symbol || t.mint.slice(0, 6)}: ${reason}`, 'entry_failed');
+      this.d.log.warn(`Não entrei em ${label}: ${reason}`, 'entry_failed');
       this.emit('position', this.d.positions.get(pos.id));
     };
     try {
-      if (s.VERIFY_ON_PROFILE) {
+      if (e.check) {
         const v0 = this.now();
-        const verdict = await this.d.api.verifyOnProfile(target.sol_address, t.mint, t.at);
+        const stop = await e.check();
         latency.profile_check = this.now() - v0;
-        if (verdict !== 'buy') return fail(verdict === 'receive' ? 'o perfil do alvo mostra RECEBIMENTO, não compra' : 'a compra não apareceu no perfil do alvo');
+        if (stop) return fail(stop);
       }
       const r = await this.d.executor.buy({
-        mint: t.mint,
-        chain: t.chain,
-        symbol: t.symbol,
-        targetSol: target.sol_address,
-        signalPriceUsd: t.priceUsd,
-        feeRate: feeRate(t),
+        mint: e.mint,
+        chain: e.chain,
+        symbol: e.symbol,
+        targetSol: e.targetSol ?? '',
+        signalPriceUsd: e.priceUsd,
+        feeRate: e.feeRate,
         paperBalanceUsd: this.d.bank.state().balance_usd,
       });
       if (!r.ok) return fail(r.reason, r.latency);
-      const all = { ...latency, ...r.latency, signal_to_fill: this.now() - sig.received_at };
+      const all = { ...latency, ...r.latency, signal_to_fill: this.now() - e.receivedAt };
       if (pos.mode === 'paper') this.d.bank.debit(r.costUsd);
       // Prices are ordered by block time, which the feed gives in whole
       // seconds. Stamping the fill with my own clock made every later trade
       // look older than it, and the take profit never saw a new price.
-      const lastTick = this.d.market.lastTick(t.mint);
-      const blockAt = lastTick?.at ?? t.at;
+      const lastTick = this.d.market.lastTick(e.mint);
+      const blockAt = lastTick?.at ?? e.priceAt;
       const marketPrice = lastTick?.priceUsd ?? r.priceUsd;
-      this.open = this.d.positions.fill(pos.id, { cost_usd: r.costUsd, tokens: r.tokens, entry_price_usd: r.priceUsd, fee_rate: feeRate(t), latency: all, market_price_usd: marketPrice }, blockAt);
+      this.open = this.d.positions.fill(pos.id, { cost_usd: r.costUsd, tokens: r.tokens, entry_price_usd: r.priceUsd, fee_rate: e.feeRate, latency: all, market_price_usd: marketPrice }, blockAt);
       this.d.positions.recordTrade({ position_id: pos.id, side: 'buy', mode: pos.mode, at: this.now(), usd: r.costUsd, tokens: r.tokens, price_usd: r.priceUsd, fee_usd: r.feeUsd, tx: r.tx, source: r.source });
-      markSignal(this.d.store, sig.id, 'copy', null, pos.id);
+      e.onFilled(pos.id);
       this.livePrice = { priceUsd: marketPrice, at: blockAt };
       this.peakPrice = marketPrice;
-      this.d.log.info(`Comprei ${t.symbol || t.mint.slice(0, 6)} (${pos.mode === 'paper' ? 'papel' : 'real'}): ${fmtUsd(r.costUsd)} a ${r.priceUsd.toPrecision(4)} — ${r.note}; sinal→compra ${all.signal_to_fill} ms`, 'entry', all);
+      this.d.log.info(
+        `Comprei ${label} (${pos.mode === 'paper' ? 'papel' : 'real'}${e.strategy === 'verified' ? ', selo verde' : ''}): ${fmtUsd(r.costUsd)} a ${r.priceUsd.toPrecision(4)} — ${r.note}; ${e.strategy === 'verified' ? 'selo' : 'sinal'}→compra ${all.signal_to_fill} ms`,
+        'entry',
+        all,
+      );
       this.emit('position', this.open);
       if (this.sellAfterFill) {
         this.sellAfterFill = false;
         void this.exit(this.open, 'manual');
       }
-    } catch (e) {
-      fail(`erro inesperado: ${(e as Error).message}`);
+    } catch (err) {
+      fail(`erro inesperado: ${(err as Error).message}`);
     }
+  }
+
+  // ── the green seal ───────────────────────────────────────────────────
+
+  // One read of the seal list. The first read is the list as I found it; a
+  // late or crowded arrival is recorded and never bought; each fresh one
+  // goes to the gates.
+  async readSeal(): Promise<void> {
+    if (this.sealReading) return;
+    this.sealReading = true;
+    try {
+      const r = await this.seal.read(this.d.settings.all());
+      this.sealErrorSaid = '';
+      if (r.origin === 'baseline' && r.added.length) {
+        this.d.log.info(`Selo verde: guardei as ${r.added.length} moedas que já tinham o selo; daqui para a frente só contam as que entrarem na lista`, 'seal');
+      } else if (r.origin === 'late' && r.added.length) {
+        for (const mint of r.added) this.seal.mark(mint, 'skip', 'entrou na lista enquanto eu não lia: pode estar lá há horas');
+        this.d.log.warn(`Selo verde: ${r.added.length} moeda(s) entraram na lista enquanto eu não lia; registrei sem comprar`, 'seal');
+      } else if (r.origin === 'flood') {
+        for (const mint of r.added) this.seal.mark(mint, 'skip', `chegou junto com outras ${r.added.length - 1}: é a lista sendo reorganizada`);
+        this.d.log.warn(`Selo verde: ${r.added.length} moedas novas de uma vez — é a lista sendo reorganizada; registrei sem comprar`, 'seal');
+      } else {
+        for (const mint of r.added) void this.onSeal(mint);
+      }
+      if (r.added.length) this.emit('seal');
+    } catch (e) {
+      const m = (e as Error).message;
+      if (m !== this.sealErrorSaid) {
+        this.sealErrorSaid = m;
+        this.d.log.warn(`Selo verde: não consegui ler a lista (${m})`, 'seal');
+      }
+      this.emit('seal');
+    } finally {
+      this.sealReading = false;
+    }
+  }
+
+  // A coin that just got the seal. It is watched from this moment, described
+  // from pump.fun's registry, put through the gates, and bought only after
+  // the feed shows it trading: without trades there is no price for the
+  // trailing and the stops to follow.
+  private async onSeal(mint: string): Promise<void> {
+    this.d.market.watch(mint);
+    try {
+      let info: CoinInfo | null = null;
+      try {
+        info = await this.d.api.getCoin(mint);
+      } catch (e) {
+        this.d.log.warn(`Selo verde: não li os dados de ${mint.slice(0, 6)} (${(e as Error).message})`, 'seal');
+      }
+      this.seal.describe(mint, info);
+      const label = info?.symbol || mint.slice(0, 6);
+      const coin: SealCoin = info ?? { chain: chainOfMint(mint), program: '', createdAt: null, marketCapUsd: null, banned: false };
+      const day = dayKey(this.now(), this.d.settings.get('TIMEZONE'));
+      const gate = () =>
+        decideSeal(coin, {
+          settings: this.d.settings.all(),
+          now: this.now(),
+          enginePaused: this.paused,
+          inPosition: !!this.open || this.sealEntering,
+          sweepPending: !!this.d.bank.pending(),
+          entriesToday: entriesToday(this.d.store, mint, day),
+        });
+      const first = gate();
+      if (!first.buy) return this.sealSkip(mint, label, first.reason);
+      this.sealEntering = true;
+      try {
+        const waitSec = this.d.settings.get('VERIFIED_PRICE_WAIT_SEC');
+        this.d.log.info(`Selo verde: ${label} ganhou o selo${info?.marketCapUsd ? ` (market cap ${fmtUsd(info.marketCapUsd)})` : ''}; esperando o feed dar preço`, 'seal');
+        const tick = this.d.market.lastTick(mint) ?? (await this.d.market.nextTick(mint, 0, waitSec * 1000));
+        if (!tick) return this.sealSkip(mint, label, `sem negociação no feed em ${waitSec} s: sem preço ao vivo, não entro`);
+        // The wait can outlast a pause, a sweep or a click of mine.
+        this.sealEntering = false;
+        const again = gate();
+        if (!again.buy) return this.sealSkip(mint, label, again.reason);
+        this.sealEntering = true;
+        const seenAt = this.seal.get(mint)?.first_seen_at ?? this.now();
+        this.seal.mark(mint, 'buy', null);
+        this.emit('seal');
+        await this.enterCoin({
+          strategy: 'verified',
+          mint,
+          chain: coin.chain,
+          symbol: info?.symbol ?? '',
+          name: info?.name ?? '',
+          targetSol: null,
+          signalId: null,
+          priceUsd: tick.priceUsd,
+          priceAt: tick.at,
+          feeRate: this.d.market.feeRate(mint) ?? 0,
+          day,
+          receivedAt: seenAt,
+          latency: { seal_wait: this.now() - seenAt },
+          onFailed: (reason, positionId) => {
+            this.seal.mark(mint, 'skip', `compra não feita: ${reason}`, positionId);
+            this.emit('seal');
+          },
+          onFilled: (positionId) => {
+            this.seal.mark(mint, 'buy', null, positionId);
+            this.emit('seal');
+          },
+        });
+      } finally {
+        this.sealEntering = false;
+      }
+    } catch (e) {
+      this.sealSkip(mint, mint.slice(0, 6), `erro inesperado: ${(e as Error).message}`);
+    } finally {
+      this.d.market.unwatch(mint);
+    }
+  }
+
+  private sealSkip(mint: string, label: string, reason: string): void {
+    this.seal.mark(mint, 'skip', reason);
+    this.d.log.info(`Selo verde: ${label} — não comprei: ${reason}`, 'seal');
+    this.emit('seal');
   }
 
   // ── prices and exits ─────────────────────────────────────────────────
@@ -400,6 +593,13 @@ export class Engine extends EventEmitter {
       this.d.positions.updatePrice(p.id, this.livePrice.priceUsd, this.livePrice.at, this.peakPrice ?? this.livePrice.priceUsd);
     }
     if (!p) this.checkSweep();
+    // The seal list is read on both entries: on copytrade I only record who
+    // got the seal, which is what lets me compare the two.
+    const sealEvery = this.d.settings.get('VERIFIED_POLL_SEC') * 1000;
+    if (sealEvery > 0 && !this.sealReading && now - this.lastSealRead >= sealEvery) {
+      this.lastSealRead = now;
+      void this.readSeal();
+    }
     await this.syncWallets();
     if (!p && this.d.settings.get('MODE') === 'live' && now - this.lastBalanceAt > 30_000) await this.readLiveBalance();
     if (now - this.lastEvmRound > 60_000 && !this.resolvingEvm) {
@@ -573,6 +773,22 @@ export class Engine extends EventEmitter {
       evm: this.evmFeed?.snapshot() ?? null,
       counters: this.counters,
       api: { calls: this.d.api.calls, throttled: this.d.api.throttled, pausedFor: this.d.api.pausedFor },
+    };
+  }
+
+  sealView() {
+    const s = this.d.settings.all();
+    return {
+      strategy: s.STRATEGY,
+      pollSec: s.VERIFIED_POLL_SEC,
+      size: this.seal.size,
+      lastOkAt: this.seal.lastOkAt || null,
+      lastReadAt: this.seal.lastReadAt || null,
+      lastError: this.seal.lastError,
+      reads: this.seal.reads,
+      entering: this.sealEntering,
+      ...this.seal.summary(),
+      recent: this.seal.recent(40),
     };
   }
 
