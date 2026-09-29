@@ -25,6 +25,8 @@ export interface PositionRow {
   symbol: string | null;
   name: string | null;
   target_sol: string | null;
+  // Which entry opened it: a copy of a target, or a coin that got the green seal.
+  strategy: 'copy' | 'verified';
   status: PositionStatus;
   day: string;
   opened_at: number;
@@ -122,7 +124,9 @@ export interface NewPosition {
   mint: string;
   symbol: string;
   name: string;
-  target_sol: string;
+  // null when no target is behind the entry (the green seal).
+  target_sol: string | null;
+  strategy?: 'copy' | 'verified';
   day: string;
   opened_at: number;
 }
@@ -156,7 +160,7 @@ export class Positions {
 
   create(p: NewPosition): PositionRow {
     const { lastId } = this.store.run(
-      "insert into positions (signal_id, mode, chain, mint, symbol, name, target_sol, status, day, opened_at) values (?, ?, ?, ?, ?, ?, ?, 'opening', ?, ?)",
+      "insert into positions (signal_id, mode, chain, mint, symbol, name, target_sol, strategy, status, day, opened_at) values (?, ?, ?, ?, ?, ?, ?, ?, 'opening', ?, ?)",
       p.signal_id,
       p.mode,
       p.chain,
@@ -164,6 +168,7 @@ export class Positions {
       p.symbol || null,
       p.name || null,
       p.target_sol,
+      p.strategy ?? 'copy',
       p.day,
       p.opened_at,
     );
