@@ -62,6 +62,24 @@ test('addresses, zones and model names are checked', () => {
   assert.equal(s.get('TRIAGE_MODEL'), 'claude-sonnet-5');
 });
 
+test('the entry starts as copytrade, and the green seal is one setting away', () => {
+  const s = new Settings(tempStore());
+  assert.equal(s.get('STRATEGY'), 'copy');
+  assert.equal(s.get('VERIFIED_POLL_SEC'), 10);
+  s.patch({ STRATEGY: 'verified' });
+  assert.equal(s.get('STRATEGY'), 'verified');
+  assert.throws(() => s.patch({ STRATEGY: 'both' }), SettingsError);
+});
+
+test('the seal list is read every 3 s at most, or not at all', () => {
+  const s = new Settings(tempStore());
+  assert.throws(() => s.patch({ VERIFIED_POLL_SEC: 2 }), /mínimo 3 s/);
+  s.patch({ VERIFIED_POLL_SEC: 0 });
+  assert.equal(s.get('VERIFIED_POLL_SEC'), 0);
+  s.patch({ VERIFIED_POLL_SEC: 5 });
+  assert.throws(() => s.patch({ VERIFIED_MAX_NEW_PER_READ: 2.5 }), /inteiro/);
+});
+
 test('listeners hear only what actually changed', () => {
   const s = new Settings(tempStore());
   const heard: unknown[] = [];

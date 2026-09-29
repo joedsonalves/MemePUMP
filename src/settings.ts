@@ -6,6 +6,7 @@ import type { Store } from './store.ts';
 
 export interface SettingsValues {
   MODE: 'paper' | 'live';
+  STRATEGY: 'copy' | 'verified';
   MIN_TARGET_BUY_USD: number;
   TAKE_PROFIT_PCT: number;
   EXIT_MODE: 'tp' | 'trailing';
@@ -18,6 +19,12 @@ export interface SettingsValues {
   ENTRIES_PER_COIN_PER_DAY: number;
   ALLOWED_CHAINS: 'all' | 'solana';
   ALLOWED_PROGRAMS: 'all' | 'pump';
+  VERIFIED_POLL_SEC: number;
+  VERIFIED_FRESH_SEC: number;
+  VERIFIED_MAX_NEW_PER_READ: number;
+  VERIFIED_PRICE_WAIT_SEC: number;
+  VERIFIED_MAX_COIN_AGE_H: number;
+  VERIFIED_MAX_MC_USD: number;
   BANK_BASE_USD: number;
   SWEEPS_ENABLED: boolean;
   SWEEP_CEILING_USD: number;
@@ -48,6 +55,7 @@ export type SettingKey = keyof SettingsValues;
 
 export const DEFAULTS: SettingsValues = {
   MODE: 'paper',
+  STRATEGY: 'copy',
   MIN_TARGET_BUY_USD: 50,
   TAKE_PROFIT_PCT: 10,
   EXIT_MODE: 'tp',
@@ -62,6 +70,14 @@ export const DEFAULTS: SettingsValues = {
   ENTRIES_PER_COIN_PER_DAY: 1,
   ALLOWED_CHAINS: 'all',
   ALLOWED_PROGRAMS: 'all',
+  // The site itself reads the list every 60 s; every 10 s costs 6 of the 60
+  // requests a minute pump.fun allows.
+  VERIFIED_POLL_SEC: 10,
+  VERIFIED_FRESH_SEC: 120,
+  VERIFIED_MAX_NEW_PER_READ: 3,
+  VERIFIED_PRICE_WAIT_SEC: 30,
+  VERIFIED_MAX_COIN_AGE_H: 0,
+  VERIFIED_MAX_MC_USD: 0,
   BANK_BASE_USD: 100,
   SWEEPS_ENABLED: true,
   SWEEP_CEILING_USD: 800,
@@ -88,10 +104,11 @@ export const DEFAULTS: SettingsValues = {
   MY_WALLET_EVM: '',
 };
 
-export type Group = 'estrategia' | 'banca' | 'execucao' | 'alvos' | 'feed' | 'triagem' | 'sistema';
+export type Group = 'estrategia' | 'selo' | 'banca' | 'execucao' | 'alvos' | 'feed' | 'triagem' | 'sistema';
 
 export const GROUPS: Record<Group, string> = {
   estrategia: 'Estratégia',
+  selo: 'Selo verde (moedas verificadas)',
   banca: 'Banca e resgates',
   execucao: 'Execução',
   alvos: 'Alvos',
@@ -123,6 +140,7 @@ const MODEL_NAME = /^[a-z0-9][a-z0-9.\-_[\]]{1,80}$/i;
 
 export const FIELDS: FieldDef[] = [
   { key: 'MODE', group: 'estrategia', type: 'enum', guarded: true, label: 'Modo', help: 'Papel roda tudo e para antes do clique de compra/venda. Real clica de verdade.', options: [{ value: 'paper', label: 'Papel' }, { value: 'live', label: 'Real' }] },
+  { key: 'STRATEGY', group: 'estrategia', type: 'enum', label: 'Entrada', help: 'Copytrade: compro quando um alvo compra. Selo verde: não copio carteira nenhuma — compro a moeda assim que o pump.fun a coloca na lista de verificadas (o selo verde ao lado do nome). All-in, saídas, stops e banca são os mesmos nas duas.', options: [{ value: 'copy', label: 'Copytrade (compras dos alvos)' }, { value: 'verified', label: 'Selo verde (moedas recém-verificadas)' }] },
   { key: 'MIN_TARGET_BUY_USD', group: 'estrategia', type: 'number', min: 0, max: 1_000_000, step: 5, zeroOff: true, label: 'Compra mínima do alvo (US$)', help: 'Só copio compras do alvo a partir deste valor. 0 = qualquer valor.' },
   { key: 'EXIT_MODE', group: 'estrategia', type: 'enum', label: 'Saída no lucro', help: 'Stop win: vendo 100% ao atingir o take profit. Trailing: atingir o take profit não vende — arma o trailing, que segue o pico.', options: [{ value: 'tp', label: 'Stop win' }, { value: 'trailing', label: 'Trailing stop' }] },
   { key: 'TAKE_PROFIT_PCT', group: 'estrategia', type: 'number', min: 0, max: 10_000, step: 0.5, zeroOff: true, label: 'Take profit (%)', help: 'Stop win: vendo 100% quando o valor passa o custo nesta porcentagem. Trailing: é o lucro que arma o trailing (0 = armado desde a entrada).' },
@@ -133,8 +151,15 @@ export const FIELDS: FieldDef[] = [
   { key: 'SKIP_CREATOR_BUYS', group: 'estrategia', type: 'boolean', label: 'Ignorar compra de lançamento', help: 'Não copio a compra feita no mesmo segundo em que a moeda nasceu, nem a do criador declarado: é a compra do dev, que costuma vender em segundos em cima de quem copia — mesmo quando esconde o criador atrás de outra carteira.' },
   { key: 'MAX_SIGNAL_AGE_SEC', group: 'estrategia', type: 'number', min: 0, max: 3600, step: 1, zeroOff: true, label: 'Idade máxima do sinal (s)', help: 'Não entro em compra do alvo mais velha que isto. 0 = sem limite.' },
   { key: 'ENTRIES_PER_COIN_PER_DAY', group: 'estrategia', type: 'number', min: 0, max: 100, step: 1, zeroOff: true, label: 'Entradas por moeda por dia', help: 'Scalper: 1 entrada por moeda no dia (dia de São Paulo). 0 = sem limite.' },
-  { key: 'ALLOWED_CHAINS', group: 'estrategia', type: 'enum', label: 'Redes', help: 'O pump.fun troca entre redes; posso seguir só Solana.', options: [{ value: 'all', label: 'Todas' }, { value: 'solana', label: 'Só Solana' }] },
-  { key: 'ALLOWED_PROGRAMS', group: 'estrategia', type: 'enum', label: 'Moedas', help: 'Todas as moedas negociáveis no pump.fun, ou só as do próprio pump (curva e PumpSwap).', options: [{ value: 'all', label: 'Todas' }, { value: 'pump', label: 'Só pump.fun' }] },
+  { key: 'ALLOWED_CHAINS', group: 'estrategia', type: 'enum', label: 'Redes', help: 'O pump.fun troca entre redes; posso ficar só em Solana. Vale para as duas entradas.', options: [{ value: 'all', label: 'Todas' }, { value: 'solana', label: 'Só Solana' }] },
+  { key: 'ALLOWED_PROGRAMS', group: 'estrategia', type: 'enum', label: 'Moedas', help: 'Todas as moedas negociáveis no pump.fun, ou só as lançadas no próprio pump (curva e PumpSwap). Vale para as duas entradas.', options: [{ value: 'all', label: 'Todas' }, { value: 'pump', label: 'Só pump.fun' }] },
+
+  { key: 'VERIFIED_POLL_SEC', group: 'selo', type: 'number', min: 0, max: 3600, step: 1, zeroOff: true, label: 'Ler a lista a cada (s)', help: 'Leio a lista de verificadas do pump.fun neste intervalo, nas duas entradas: no copytrade só registro as moedas que ganham o selo, no selo verde eu compro. Mínimo 3 s. 0 = não leio.' },
+  { key: 'VERIFIED_FRESH_SEC', group: 'selo', type: 'number', min: 0, max: 86_400, step: 10, zeroOff: true, label: 'Leitura anterior de no máximo (s)', help: 'A lista não diz quando cada moeda entrou. Uma moeda nova entre duas leituras próximas acabou de ganhar o selo; depois de um intervalo maior (bot parado, internet fora) ela pode estar lá há horas, então registro sem comprar. 0 = compro mesmo assim.' },
+  { key: 'VERIFIED_MAX_NEW_PER_READ', group: 'selo', type: 'number', min: 0, max: 1000, step: 1, zeroOff: true, label: 'Máximo de moedas novas numa leitura', help: 'Mais que isto de uma vez é a lista sendo reorganizada, não moedas ganhando o selo: registro e não compro nenhuma. 0 = sem limite.' },
+  { key: 'VERIFIED_PRICE_WAIT_SEC', group: 'selo', type: 'number', min: 1, max: 600, step: 1, label: 'Espera por um preço no feed (s)', help: 'Só entro depois de ver a moeda negociar no feed do pump.fun: é ele que dá o preço para o trailing e os stops. Sem negociação neste tempo, não compro — o feed não cobre todas as moedas com selo (a HOOKED, por exemplo).' },
+  { key: 'VERIFIED_MAX_COIN_AGE_H', group: 'selo', type: 'number', min: 0, max: 1_000_000, step: 1, zeroOff: true, label: 'Idade máxima da moeda (h)', help: 'Só compro moedas criadas há no máximo estas horas; o pump.fun também dá o selo a tokens antigos. 0 = qualquer idade.' },
+  { key: 'VERIFIED_MAX_MC_USD', group: 'selo', type: 'number', min: 0, max: 10_000_000_000_000, step: 1000, zeroOff: true, label: 'Market cap máximo (US$)', help: 'Não compro acima deste market cap no momento do selo. 0 = sem limite.' },
 
   { key: 'BANK_BASE_USD', group: 'banca', type: 'number', min: 0, max: 1_000_000, step: 10, label: 'Base (US$)', help: 'O que fica na carteira do pump.fun depois de um resgate. Em papel, é também o saldo inicial.' },
   { key: 'SWEEPS_ENABLED', group: 'banca', type: 'boolean', label: 'Resgates ligados', help: 'Desligado, nada é resgatado nem pelo teto nem pela virada do dia.' },
@@ -191,9 +216,11 @@ export function validate(key: string, raw: unknown): SettingsValues[SettingKey] 
       if (typeof n !== 'number' || !Number.isFinite(n)) throw new SettingsError(`${field.label}: precisa ser um número`);
       if (field.min !== undefined && n < field.min) throw new SettingsError(`${field.label}: mínimo ${field.min}`);
       if (field.max !== undefined && n > field.max) throw new SettingsError(`${field.label}: máximo ${field.max}`);
-      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY') && !Number.isInteger(n)) {
+      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY' || field.key === 'VERIFIED_MAX_NEW_PER_READ') && !Number.isInteger(n)) {
         throw new SettingsError(`${field.label}: precisa ser inteiro`);
       }
+      // 0 is off, but a read every second or two would eat the whole budget.
+      if (field.key === 'VERIFIED_POLL_SEC' && n > 0 && n < 3) throw new SettingsError(`${field.label}: mínimo 3 s (ou 0 para não ler)`);
       return n;
     }
     case 'boolean': {
