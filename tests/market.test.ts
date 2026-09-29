@@ -32,6 +32,16 @@ test('a fill that never came is not seen, even after the wait ended', async () =
   assert.equal(w.seen(), false);
 });
 
+test('the fee rate is the latest one a trade stated, and goes with the last unwatch', () => {
+  const m = new Market();
+  m.watch('M');
+  m.onTrade(trade({ amountUsd: 100, feeUsd: 1.25 }));
+  m.onTrade(trade({ amountUsd: 50, feeUsd: 0 }));
+  assert.equal(m.feeRate('M'), 0.0125, 'a trade without a fee does not erase the one I know');
+  m.unwatch('M');
+  assert.equal(m.feeRate('M'), undefined);
+});
+
 test('no trade in time means no tick, not a made-up price', async () => {
   const m = new Market();
   assert.equal(await m.nextTick('M', Date.now(), 20), undefined);
