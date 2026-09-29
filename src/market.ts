@@ -2,7 +2,7 @@
 // price, the next trade after a given moment, and my own fills. One ruler
 // prices both ends of every trade — the same feed that triggers the exit
 // priced the entry, in paper and in live.
-import type { Trade } from './feed/trade.ts';
+import { feeRate, type Trade } from './feed/trade.ts';
 
 export interface Tick {
   priceUsd: number;
@@ -35,6 +35,9 @@ export interface FillWait {
 
 export class Market {
   private readonly last = new Map<string, Tick>();
+  // The fee rate of the coin's latest trade that stated one. A copy takes
+  // it from the target's trade; a coin on the green seal has no such trade.
+  private readonly fees = new Map<string, number>();
   private readonly watched = new Map<string, number>();
   private priceWaiters: PriceWaiter[] = [];
   private fillWaiters: FillWaiter[] = [];
@@ -55,6 +58,7 @@ export class Market {
     else {
       this.watched.delete(mint);
       this.last.delete(mint);
+      this.fees.delete(mint);
     }
   }
 
@@ -70,9 +74,15 @@ export class Market {
     return this.last.get(mint);
   }
 
+  feeRate(mint: string): number | undefined {
+    return this.fees.get(mint);
+  }
+
   // Every trade of a watched coin, whoever made it.
   onTrade(t: Trade): void {
     if (!(t.priceUsd > 0)) return;
+    const rate = feeRate(t);
+    if (rate > 0) this.fees.set(t.mint, rate);
     const tick: Tick = { priceUsd: t.priceUsd, at: t.at, seenAt: this.now() };
     const prev = this.last.get(t.mint);
     // The feed can answer slightly out of order; an older block never
