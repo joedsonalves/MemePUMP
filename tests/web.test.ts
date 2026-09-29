@@ -51,6 +51,9 @@ test('the page and the state are served', async () => {
     assert.equal(state.mode, 'paper');
     assert.equal(state.bank.base, 100);
     assert.ok(Array.isArray(state.settings.fields));
+    assert.equal(state.strategy, 'copy');
+    assert.equal(state.seal.pollSec, 10);
+    assert.deepEqual(state.seal.recent, []);
   });
 });
 
