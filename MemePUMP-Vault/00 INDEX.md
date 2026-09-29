@@ -51,6 +51,7 @@ does not transfer between them without checking.**
 - [[The cross-chain panel speaks the site's language]]
 - [[Copying a creator's buy is buying their exit]]
 - [[pump.fun's activity misreads the V2 instructions]]
+- [[The profile is not the record of what a wallet traded]]
 
 ## Prompts
 
