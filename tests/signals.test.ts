@@ -39,6 +39,10 @@ test('a sell is never a signal to buy', () => {
   assert.equal(decide(buy({ side: 'sell' }), ctx()).reason, 'não é compra');
 });
 
+test('on the green seal a target buy is kept but never copied', () => {
+  assert.equal(decide(buy(), ctx({}, { STRATEGY: 'verified' })).reason, 'entrada em selo verde: não copio alvos');
+});
+
 test('below my $50 minimum is skipped, and 0 turns the minimum off', () => {
   assert.match(decide(buy({ amountUsd: 49.99 }), ctx()).reason ?? '', /abaixo do mínimo/);
   assert.deepEqual(decide(buy({ amountUsd: 0.5 }), ctx({}, { MIN_TARGET_BUY_USD: 0 })), { copy: true });

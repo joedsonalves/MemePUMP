@@ -31,6 +31,9 @@ export const LAUNCH_WINDOW_MS = 2000;
 export function decide(trade: Trade, ctx: GateContext): Decision {
   const s = ctx.settings;
   if (trade.side !== 'buy') return { copy: false, reason: 'não é compra' };
+  // On the green seal I copy nobody, but the targets' buys are still worth
+  // keeping: they are what I compare the two entries with.
+  if (s.STRATEGY !== 'copy') return { copy: false, reason: 'entrada em selo verde: não copio alvos' };
   if (ctx.target.paused) return { copy: false, reason: 'alvo pausado' };
   // A creator buying its own coin at launch is not a trader choosing a coin;
   // on 2026-09-28 that buy was followed by the creator's dump within seconds.
