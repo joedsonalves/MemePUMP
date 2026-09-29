@@ -1,13 +1,14 @@
 // pump.fun's REST endpoints — the side channel. The feed does the watching;
 // REST is only for the board when I ask for it, each target's EVM address
-// once, and the optional check of a signal on the target's profile.
+// once, the optional check of a signal on the target's profile, and the list
+// of coins with the green seal every few seconds.
 //
 // Every call goes through one queue with a minimum gap between requests, and
 // a 429 stops the whole queue for as long as Retry-After says. The throttle is
 // per IP and the Chrome that trades for me shares that IP, so bursting here
 // could slow down my own trades.
 import { FRONTEND_API, PROFILE_API, USER_AGENT } from './config.ts';
-import { EVM_ADDRESS } from './feed/trade.ts';
+import { EVM_ADDRESS, SOLANA_ADDRESS, toNumber } from './feed/trade.ts';
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -60,6 +61,24 @@ export interface PortfolioPosition {
 export interface CreatedCoins {
   count: number;
   newestAt: number | null;
+}
+
+// A coin as pump.fun's registry describes it, reduced to what an entry on
+// the green seal needs.
+export interface CoinInfo {
+  mint: string;
+  // 'solana', or the CAIP-2 id of an EVM chain, as trades carry it.
+  chain: string;
+  symbol: string;
+  name: string;
+  // 'pump' for a coin launched on pump.fun (graduated or not); otherwise
+  // where it came from, such as 'non_launchpad' or 'meteora_dbc'.
+  program: string;
+  createdAt: number | null;
+  marketCapUsd: number | null;
+  liquidityUsd: number | null;
+  priceUsd: number | null;
+  banned: boolean;
 }
 
 export class ApiError extends Error {
@@ -182,6 +201,26 @@ export class PumpApi {
     return { count: Number(j.count) || 0, newestAt: typeof newest === 'number' ? newest : null };
   }
 
+  // The coins with the green seal. pump.fun's site draws the seal for a coin
+  // exactly when its mint is on this list, which its admins curate; the list
+  // has no dates, only mints. See the vault note "pump.fun endpoints".
+  async getTopTokenMints(): Promise<string[]> {
+    const j = await this.request<unknown>(`${FRONTEND_API}/coins/top-tokens/mints`);
+    if (!Array.isArray(j)) throw new ApiError('a lista de moedas verificadas não veio como lista', 0);
+    return parseTopTokens(j);
+  }
+
+  // null when pump.fun's registry does not know the coin: it answered 404
+  // for HOOKED, a coin with the seal launched elsewhere.
+  async getCoin(mint: string): Promise<CoinInfo | null> {
+    try {
+      return parseCoin(await this.request<Record<string, unknown>>(`${FRONTEND_API}/coins-v2/${encodeURIComponent(mint)}?includeLiveStreamInfo=false`));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
   // The optional second opinion on a signal: did the target's own activity
   // record this as a BUY, or did the coin just arrive in its wallet?
   async verifyOnProfile(solAddress: string, mint: string, tradeAt: number, budgetMs = 8000): Promise<ProfileVerdict> {
@@ -211,6 +250,50 @@ export function parseBoard(entries: unknown[]): BoardEntry[] {
     });
   }
   return out;
+}
+
+// Mints only, in the list's own order. EVM addresses are lowercased the way
+// trades carry them, so the same coin is never two entries.
+export function parseTopTokens(list: unknown[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of list) {
+    if (typeof v !== 'string') continue;
+    const m = EVM_ADDRESS.test(v) ? v.toLowerCase() : SOLANA_ADDRESS.test(v) ? v : '';
+    if (!m || seen.has(m)) continue;
+    seen.add(m);
+    out.push(m);
+  }
+  return out;
+}
+
+// The registry gives the market cap and the supply in base units; the price
+// is one over the other. Circulating supply first, because that is what the
+// market cap of the older tokens is computed on.
+export function parseCoin(j: Record<string, unknown>): CoinInfo | null {
+  const raw = typeof j?.mint === 'string' ? j.mint : '';
+  const mint = EVM_ADDRESS.test(raw) ? raw.toLowerCase() : SOLANA_ADDRESS.test(raw) ? raw : '';
+  if (!mint) return null;
+  const chainId = typeof j.chain_id === 'string' ? j.chain_id : '';
+  const chain = chainId.startsWith('solana') || (!chainId && !mint.startsWith('0x')) ? 'solana' : chainId || 'evm';
+  const cap = toNumber(j.usd_market_cap ?? j.market_cap_usd);
+  const decimals = toNumber(j.base_decimals);
+  const supply = toNumber(j.circulating_supply_str ?? j.total_supply_str ?? j.total_supply);
+  const units = Number.isFinite(supply) && supply > 0 && Number.isFinite(decimals) ? supply / 10 ** decimals : NaN;
+  const liquidity = toNumber(j.canonical_pool_liquidity_usd);
+  const created = toNumber(j.created_timestamp);
+  return {
+    mint,
+    chain,
+    symbol: typeof j.symbol === 'string' ? j.symbol : '',
+    name: typeof j.name === 'string' ? j.name : '',
+    program: typeof j.program === 'string' ? j.program : '',
+    createdAt: Number.isFinite(created) && created > 0 ? created : null,
+    marketCapUsd: Number.isFinite(cap) && cap > 0 ? cap : null,
+    liquidityUsd: Number.isFinite(liquidity) && liquidity > 0 ? liquidity : null,
+    priceUsd: Number.isFinite(cap) && cap > 0 && units > 0 ? cap / units : null,
+    banned: j.is_banned === true,
+  };
 }
 
 // A BUY swap whose incoming token is the coin, around the time of the trade.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyActivity, parseBoard, PumpApi, type ActivityRow } from '../src/pumpapi.ts';
+import { classifyActivity, parseBoard, parseCoin, parseTopTokens, PumpApi, type ActivityRow } from '../src/pumpapi.ts';
 
 // A fake clock and sleep, so pacing is tested without waiting.
 function fakeTime() {
@@ -83,6 +83,42 @@ test('closed positions are paged newest first and cut at the start of the window
 test('the created-coins count is the total, not the page', async () => {
   const api = new PumpApi({ fetchImpl: async () => json({ limit: 1, offset: 0, count: 12482, coins: [{ created_timestamp: 1790160877000 }] }), minIntervalMs: 0 });
   assert.deepEqual(await api.getCreatedCoins('GeUnv1jmtviRbR7Gu1JnXSGkUMUgFVBHuEVQVpTaUX1W'), { count: 12482, newestAt: 1790160877000 });
+});
+
+test('the seal list keeps mints only, in order, with EVM lowercased and no repeats', () => {
+  assert.deepEqual(
+    parseTopTokens([
+      'So11111111111111111111111111111111111111112',
+      '0xcb585250f852C6c6bf90434AB21A00f02833a4af',
+      42,
+      'not a mint',
+      '0xcb585250f852c6c6bf90434ab21a00f02833a4af',
+      'C1mBfBoDkwWfd6uTFZp62ARHLjeVp3bDpCDMfMZtPngE',
+    ]),
+    ['So11111111111111111111111111111111111111112', '0xcb585250f852c6c6bf90434ab21a00f02833a4af', 'C1mBfBoDkwWfd6uTFZp62ARHLjeVp3bDpCDMfMZtPngE'],
+  );
+});
+
+test('a coin from the registry: the chain as trades say it, and the price from market cap over supply', () => {
+  // Coinlator at 22:30 on 2026-09-28, trimmed.
+  const c = parseCoin({ mint: '7dbey6My9ksrNqcRbfwEkMBT98L1PYqke3FhQcv9pump', name: 'Coinlator', symbol: 'Coinlator', created_timestamp: 1790633008000, program: 'pump', base_decimals: 6, chain_id: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', total_supply_str: '1000000000000000', circulating_supply_str: '1000000000000000', usd_market_cap: 4067.306397909376, canonical_pool_liquidity_usd: 6150.42, is_banned: false })!;
+  assert.equal(c.chain, 'solana');
+  assert.equal(c.program, 'pump');
+  assert.equal(c.createdAt, 1790633008000);
+  assert.ok(Math.abs((c.priceUsd ?? 0) - 4.067306397909376e-6) < 1e-15);
+  assert.equal(c.liquidityUsd, 6150.42);
+  const evm = parseCoin({ mint: '0xcb585250f852C6c6bf90434AB21A00f02833a4af', symbol: 'XRP', chain_id: 'eip155:8453', usd_market_cap: 1 })!;
+  assert.equal(evm.mint, '0xcb585250f852c6c6bf90434ab21a00f02833a4af');
+  assert.equal(evm.chain, 'eip155:8453');
+  assert.equal(evm.priceUsd, null, 'no supply, no price');
+  assert.equal(parseCoin({ mint: 'nope' }), null);
+});
+
+test('a coin the registry does not know is null, not an error', async () => {
+  const api = new PumpApi({ fetchImpl: async () => json({ statusCode: 404 }, 404), minIntervalMs: 0 });
+  assert.equal(await api.getCoin('C1mBfBoDkwWfd6uTFZp62ARHLjeVp3bDpCDMfMZtPngE'), null);
+  const broken = new PumpApi({ fetchImpl: async () => json({}, 500), minIntervalMs: 0 });
+  await assert.rejects(() => broken.getCoin('C1mBfBoDkwWfd6uTFZp62ARHLjeVp3bDpCDMfMZtPngE'), /500/);
 });
 
 // The rows of midtermdevv on 2026-09-27, trimmed: a gift of scoobert and a real zipcoin buy.
