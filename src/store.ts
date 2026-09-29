@@ -181,6 +181,32 @@ export const MIGRATIONS: readonly string[] = [
   );
   create index triage_items_run on triage_items (run_id);
   `,
+  // 4 — the green seal: every mint I have seen on pump.fun's top-tokens list,
+  // when I first saw it, how I read its arrival (the list I found on the first
+  // read, a newcomer between two close reads, one found after a long gap, one
+  // of a reshuffle) and what I did about it. Positions say which entry opened
+  // them.
+  `
+  create table verified_coins (
+    mint text primary key,
+    chain text,
+    first_seen_at integer not null,
+    list_index integer,
+    origin text not null,
+    symbol text,
+    name text,
+    program text,
+    coin_created_at integer,
+    market_cap_usd real,
+    liquidity_usd real,
+    price_usd real,
+    decision text,
+    reason text,
+    position_id integer
+  );
+  create index verified_coins_seen on verified_coins (first_seen_at);
+  alter table positions add column strategy text not null default 'copy';
+  `,
 ];
 
 export type Row = Record<string, unknown>;

@@ -55,3 +55,18 @@ test('a version 1 database with data, like the running one, moves to the latest 
   assert.equal(s.get<{ n: number }>('select count(*) as n from signals')?.n, 2);
   s.close();
 });
+
+test('positions from before the green seal read as copies, and the seal table starts empty', () => {
+  const file = path.join(tempDir(), 'v3.db');
+  const raw = new DatabaseSync(file);
+  raw.exec('create table meta (key text primary key, value text not null)');
+  for (const m of MIGRATIONS.slice(0, 3)) raw.exec(m);
+  raw.exec("insert into meta (key, value) values ('schema_version', '3')");
+  raw.exec("insert into positions (mode, chain, mint, status, day, opened_at) values ('paper', 'solana', 'M', 'closed', '2026-09-28', 1)");
+  raw.close();
+  const s = new Store(file);
+  assert.equal(s.schemaVersion, MIGRATIONS.length);
+  assert.equal(s.get<{ strategy: string }>('select strategy from positions')?.strategy, 'copy');
+  assert.equal(s.get<{ n: number }>('select count(*) as n from verified_coins')?.n, 0);
+  s.close();
+});
