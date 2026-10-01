@@ -100,13 +100,25 @@ function missing(store: Store, mint: string, times: number[]): [number, number][
   return merged;
 }
 
-export async function fetchBars(store: Store, api: Pick<PumpApi, 'getCandles'>, chain: string, mint: string, times: number[]): Promise<number> {
+// A stretch that fails (pump.fun answers 503 when its candle lane is down)
+// is not marked as fetched: its signals count as unreplayable this time and
+// are fetched again on the next run. One bad coin never sinks the report.
+export async function fetchBars(store: Store, api: Pick<PumpApi, 'getCandles'>, chain: string, mint: string, times: number[]): Promise<{ requests: number; failed: number }> {
   let requests = 0;
+  let failed = 0;
   for (const [a, b] of missing(store, mint, times)) {
     let to = b;
+    let ok = true;
     for (let guard = 0; guard < 8 && to > a; guard++) {
-      const { bars, hasOlder } = await api.getCandles(chain, mint, { res: '1s', to, count: 1000 });
+      let page;
+      try {
+        page = await api.getCandles(chain, mint, { res: '1s', to, count: 1000 });
+      } catch {
+        ok = false;
+        break;
+      }
       requests++;
+      const { bars, hasOlder } = page;
       if (!bars.length) break;
       store.tx(() => {
         for (const x of bars) store.run('insert or replace into lab_bars (mint, t, o, h, l, c, v, n) values (?, ?, ?, ?, ?, ?, ?, ?)', mint, x.t, x.o, x.h, x.l, x.c, x.volumeUsd, x.trades);
@@ -114,9 +126,10 @@ export async function fetchBars(store: Store, api: Pick<PumpApi, 'getCandles'>, 
       if (!hasOlder || bars[0]!.t <= a) break;
       to = bars[0]!.t - 1000;
     }
-    store.run('insert into lab_fetched (mint, from_t, to_t) values (?, ?, ?)', mint, a, b);
+    if (ok) store.run('insert into lab_fetched (mint, from_t, to_t) values (?, ?, ?)', mint, a, b);
+    else failed++;
   }
-  return requests;
+  return { requests, failed };
 }
 
 export function barsOf(store: Store, mint: string, from: number, to: number): Bar[] {
@@ -142,12 +155,20 @@ export async function buildLabReport(deps: { store: Store; api: Pick<PumpApi, 'g
     await fetchBars(store, api, es[0]!.chain, mint, es.map((e) => e.at));
     deps.onProgress?.(++done, byMint.size);
   }
+  // Only a signal whose whole stretch is in the cache is replayed; a partial
+  // one would be judged on bars that stop halfway.
+  const covered = (mint: string, at: number) =>
+    !!store.get('select 1 from lab_fetched where mint = ? and from_t <= ? and to_t >= ? limit 1', mint, at - BEFORE_MS, at + AFTER_MS);
   const rule = ruleFrom(s);
   const results = new Map<string, { label: string; rets: { day: string; r: number }[] }>();
   const all: number[] = [];
   let unreplayable = 0;
   for (const [mint, es] of byMint) {
     for (const e of es) {
+      if (!covered(mint, e.at)) {
+        unreplayable++;
+        continue;
+      }
       const bars = barsOf(store, mint, e.at - BEFORE_MS, e.at + AFTER_MS + 60_000);
       const r = replayEntry(bars, e.at, rule, costsFrom(s, e.feeRate));
       if (!r) {
@@ -160,6 +181,9 @@ export async function buildLabReport(deps: { store: Store; api: Pick<PumpApi, 'g
       results.set(e.source, g);
     }
   }
+  // Signals to judge and none of them replayable is pump.fun failing, not a
+  // verdict; the previous report stays in force.
+  if (events.length && !all.length) throw new Error(`nenhum dos ${events.length} sinais pôde ser refeito (candles indisponíveis)`);
   const sources: SourceResult[] = [...results].map(([key, g]) => {
     const summary = summarize(g.rets.map((x) => x.r), s.STAKE_PCT);
     const days = [...new Set(g.rets.map((x) => x.day))].sort();
