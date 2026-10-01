@@ -1,10 +1,12 @@
 // Execution: one buy or one sell at a time, through the pump.fun web app.
 //
-// Paper runs every step a live trade runs — the coin opens in the bot's
-// Chrome, the panel is selected, MAX is pressed and the main button read —
-// and stops right before the click. The fill is then priced from the feed:
-// the first trade after the moment of the would-be click, moved by my
-// simulated impact, with the fee rate the target paid on its own trade.
+// Paper prices every fill from the feed: the first trade after the time a
+// live trade would take (PAPER_ENTRY_DELAY_SEC / PAPER_EXIT_DELAY_SEC),
+// moved by my simulated impact, with the fee rate of the coin's trades.
+// Until 2026-10-01 paper waited for the bot's Chrome instead, and a panel
+// that never loaded (a sell button cannot exist for a coin the real wallet
+// does not hold) priced fills 20 s late: the 10% stop filled at −15%. The
+// page is still walked on a paper buy, on the side, as a check of the panel.
 //
 // Live clicks, and a fill is only a fill when my own trade shows up in the
 // feed (or pump.fun says Bought/Sold). Every step is timed.
@@ -19,11 +21,13 @@ export interface BuyRequest {
   chain: string;
   symbol: string;
   targetSol: string;
-  // What the target's own trade showed: the fallback price and the fee rate.
+  // The latest price I have: the fallback of a paper fill.
   signalPriceUsd: number;
   feeRate: number;
-  // Paper: the cash available, all of which MAX would put in.
-  paperBalanceUsd: number;
+  // The dollars this entry puts in (STAKE_PCT of the bank), and the bank
+  // itself, so a stake of everything goes in with MAX.
+  stakeUsd: number;
+  balanceUsd: number;
 }
 
 export interface Fill {
@@ -61,6 +65,8 @@ export type SellResult = Proceeds | Failure;
 
 type Log = (level: 'info' | 'warn' | 'error', message: string) => void;
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 class Timer {
   private readonly t0 = Date.now();
   private last = this.t0;
@@ -85,6 +91,8 @@ export class Executor {
   // signal's price. Tests shorten it; the bot waits five seconds.
   private readonly paperTickMs: number;
   private chain: Promise<unknown> = Promise.resolve();
+  private rehearsing = false;
+  private rehearsalProblem = '';
   busy = false;
 
   constructor(browser: BotBrowser, settings: Settings, market: Market, log: Log, opts: { paperTickMs?: number } = {}) {
@@ -139,15 +147,35 @@ export class Executor {
     }
   }
 
+  // The page walk of a paper buy, on the side: it checks that the panel
+  // still works, and a problem is said once, but it never moves the fill.
+  private rehearseAside(mint: string, targetSol: string): string {
+    if (!this.settings.get('PAPER_USES_BROWSER')) return 'navegador desligado no papel';
+    if (this.rehearsing) return 'navegador ocupado; ensaio pulado';
+    this.rehearsing = true;
+    void this.rehearse(mint, 'buy', targetSol, new Timer())
+      .then((note) => {
+        const problem = note.startsWith('navegador:') ? note : '';
+        if (problem && problem !== this.rehearsalProblem) this.log('warn', `Ensaio do painel no papel: ${problem}`);
+        this.rehearsalProblem = problem;
+      })
+      .finally(() => {
+        this.rehearsing = false;
+      });
+    return 'painel ensaiado em paralelo';
+  }
+
   private async buyPaper(req: BuyRequest): Promise<BuyResult> {
     const timer = new Timer();
-    const cost = req.paperBalanceUsd;
+    const cost = Math.min(req.stakeUsd, req.balanceUsd);
     if (!(cost > 0)) return { ok: false, reason: 'saldo de papel zerado', latency: timer.done() };
     this.market.watch(req.mint);
     try {
-      const note = await this.rehearse(req.mint, 'buy', req.targetSol, timer);
-      const clickAt = Date.now();
-      const tick = (await this.market.nextTick(req.mint, clickAt, this.paperTickMs)) ?? this.market.lastTick(req.mint);
+      const note = this.rehearseAside(req.mint, req.targetSol);
+      const delay = this.settings.get('PAPER_ENTRY_DELAY_SEC') * 1000;
+      if (delay > 0) await sleep(delay);
+      timer.mark('exec');
+      const tick = (await this.market.nextTick(req.mint, Date.now(), this.paperTickMs)) ?? this.market.lastTick(req.mint);
       timer.mark('price');
       const base = tick?.priceUsd ?? req.signalPriceUsd;
       if (!(base > 0)) return { ok: false, reason: 'sem preço para simular a compra', latency: timer.done() };
@@ -177,7 +205,8 @@ export class Executor {
       const r = await panel.openCoin(page, req.mint, { navMode: this.settings.get('NAV_MODE'), targetSol: req.targetSol });
       timer.mark('page');
       await panel.selectSide(page, 'buy');
-      const label = await panel.pressMax(page);
+      // Everything goes in with MAX; a share of the bank is typed in.
+      const label = req.stakeUsd >= req.balanceUsd * 0.995 ? await panel.pressMax(page) : await panel.setAmountUsd(page, req.stakeUsd);
       const amount = await panel.amountUsd(page);
       timer.mark('max');
       if (!panel.LABEL.buyReady.test(label)) return { ok: false, reason: `botão diz "${label || 'nada'}"`, latency: timer.done() };
@@ -207,11 +236,16 @@ export class Executor {
     }
   }
 
+  // No page walk on a paper sell: the quick-sell buttons only exist for a
+  // coin the real wallet holds, so the walk could only wait for nothing.
   private async sellPaper(pos: PositionRow): Promise<SellResult> {
     const timer = new Timer();
     this.market.watch(pos.mint);
     try {
-      const note = await this.rehearse(pos.mint, 'sell', pos.target_sol ?? '', timer);
+      const note = 'papel: venda precificada pelo feed';
+      const delay = this.settings.get('PAPER_EXIT_DELAY_SEC') * 1000;
+      if (delay > 0) await sleep(delay);
+      timer.mark('exec');
       const tick = (await this.market.nextTick(pos.mint, Date.now(), this.paperTickMs)) ?? this.market.lastTick(pos.mint);
       timer.mark('price');
       const base = tick?.priceUsd ?? pos.last_price_usd ?? 0;

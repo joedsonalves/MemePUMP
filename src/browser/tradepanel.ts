@@ -162,6 +162,26 @@ export async function pressMax(page: Page): Promise<string> {
   return mainLabel(page);
 }
 
+// A share of the bank instead of everything: I type the dollars into the
+// amount box and wait for the main button to react, as after MAX.
+export async function setAmountUsd(page: Page, usd: number): Promise<string> {
+  const input = panelOf(page).locator(AMOUNT_USD).first();
+  await input.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
+  if (!(await input.count())) throw new PanelError('Não achei a caixa do valor em USD');
+  await input.fill(usd.toFixed(2));
+  await page
+    .waitForFunction(
+      (re) => {
+        const btns = [...document.querySelectorAll('section button')] as HTMLElement[];
+        return btns.some((b) => new RegExp(re).test((b.textContent ?? '').trim()) && !/^Enter an amount/.test((b.textContent ?? '').trim()));
+      },
+      LABEL.any.source,
+      { timeout: 2500 },
+    )
+    .catch(() => {});
+  return mainLabel(page);
+}
+
 // The only click that spends money on the way in. It happens only when the
 // button says Buy; anything else is the reason it did not.
 export async function clickBuy(page: Page): Promise<string> {
