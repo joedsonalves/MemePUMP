@@ -81,6 +81,20 @@ export interface CoinInfo {
   banned: boolean;
 }
 
+// One OHLCV bar of pump.fun's candles, in USD price (or market cap when
+// asked), oldest first.
+export interface Bar {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  volumeUsd: number;
+  trades: number;
+}
+
+export type BarWidth = '1s' | '15s' | '30s' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -221,6 +235,17 @@ export class PumpApi {
     }
   }
 
+  // A coin's bars, ending at the bucket that holds `to`. pump.fun keeps
+  // 1-second bars for 7 days and serves older seconds as minutes; a second
+  // without trades has no bar. This is what the lab replays signals on.
+  async getCandles(chainId: string, address: string, opts: { res: BarWidth; to?: number; count?: number; measure?: 'price_usd' | 'market_cap_usd' }): Promise<{ bars: Bar[]; hasOlder: boolean }> {
+    const q = new URLSearchParams({ res: opts.res, count: String(Math.min(1000, Math.max(1, opts.count ?? 1000))) });
+    if (opts.to) q.set('to', String(Math.floor(opts.to)));
+    if (opts.measure) q.set('measure', opts.measure);
+    const j = await this.request<{ candles?: unknown[]; hasOlder?: boolean }>(`${FRONTEND_API}/candles/${encodeURIComponent(chainId)}/${encodeURIComponent(address)}?${q}`);
+    return { bars: parseBars(j.candles ?? []), hasOlder: j.hasOlder === true };
+  }
+
   // The optional second opinion on a signal: did the target's own activity
   // record this as a BUY, or did the coin just arrive in its wallet?
   async verifyOnProfile(solAddress: string, mint: string, tradeAt: number, budgetMs = 8000): Promise<ProfileVerdict> {
@@ -250,6 +275,22 @@ export function parseBoard(entries: unknown[]): BoardEntry[] {
     });
   }
   return out;
+}
+
+// The decimals come as strings; a bar with a price that is not a positive
+// number is dropped rather than replayed as zero.
+export function parseBars(list: unknown[]): Bar[] {
+  const out: Bar[] = [];
+  for (const x of list as Record<string, unknown>[]) {
+    const t = toNumber(x?.openTimeMs);
+    const o = toNumber(x?.open);
+    const h = toNumber(x?.high);
+    const l = toNumber(x?.low);
+    const c = toNumber(x?.close);
+    if (![t, o, h, l, c].every((v) => Number.isFinite(v)) || !(c > 0) || !(l > 0)) continue;
+    out.push({ t, o, h, l, c, volumeUsd: toNumber(x.volumeUsd) || 0, trades: toNumber(x.trades) || 0 });
+  }
+  return out.sort((a, b) => a.t - b.t);
 }
 
 // Mints only, in the list's own order. EVM addresses are lowercased the way

@@ -114,6 +114,30 @@ test('a coin from the registry: the chain as trades say it, and the price from m
   assert.equal(parseCoin({ mint: 'nope' }), null);
 });
 
+test('candles come back as numbers, oldest first, and a bar without a price is dropped', async () => {
+  let url = '';
+  const api = new PumpApi({
+    fetchImpl: async (u) => {
+      url = u;
+      return json({
+        candles: [
+          { openTimeMs: 1790633299000, open: '0.0000645', high: '0.0000666', low: '0.0000643', close: '0.0000658', volumeUsd: '601.2', trades: 16, final: true },
+          { openTimeMs: 1790633298000, open: '0.0000665', high: '0.0000684', low: '0.0000646', close: '0.0000648', volumeUsd: '742.3', trades: 14, final: true },
+          { openTimeMs: 1790633300000, open: null, high: '1', low: '0', close: '0', volumeUsd: '0', trades: 0 },
+        ],
+        hasOlder: true,
+      });
+    },
+    minIntervalMs: 0,
+  });
+  const r = await api.getCandles('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', '7dbey6My9ksrNqcRbfwEkMBT98L1PYqke3FhQcv9pump', { res: '1s', to: 1790633300000, count: 3 });
+  assert.match(url, /\/candles\/solana%3A5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp\/7dbey6.*res=1s&count=3&to=1790633300000/);
+  assert.equal(r.hasOlder, true);
+  assert.deepEqual(r.bars.map((b) => b.t), [1790633298000, 1790633299000]);
+  assert.equal(r.bars[1]!.c, 0.0000658);
+  assert.equal(r.bars[0]!.trades, 14);
+});
+
 test('a coin the registry does not know is null, not an error', async () => {
   const api = new PumpApi({ fetchImpl: async () => json({ statusCode: 404 }, 404), minIntervalMs: 0 });
   assert.equal(await api.getCoin('C1mBfBoDkwWfd6uTFZp62ARHLjeVp3bDpCDMfMZtPngE'), null);
