@@ -7,7 +7,7 @@ import { Executor } from '../src/executor.ts';
 import { Logger } from '../src/log.ts';
 import { Market } from '../src/market.ts';
 import { Positions } from '../src/positions.ts';
-import { Settings } from '../src/settings.ts';
+import { DEFAULTS, Settings } from '../src/settings.ts';
 import { Targets } from '../src/targets.ts';
 import { createServer } from '../src/web/server.ts';
 import type { BotBrowser } from '../src/browser/chrome.ts';
@@ -63,7 +63,7 @@ test('a POST from another origin, or without an origin, or without JSON, is refu
     assert.equal((await post(base, '/api/settings', { TAKE_PROFIT_PCT: 99 }, json)).status, 403, 'no origin');
     assert.equal((await post(base, '/api/settings', { TAKE_PROFIT_PCT: 99 }, { ...json, origin: 'https://evil.example' })).status, 403, 'foreign origin');
     assert.equal((await post(base, '/api/settings', { TAKE_PROFIT_PCT: 99 }, { origin: base, 'content-type': 'text/plain' })).status, 403, 'a form post cannot send JSON');
-    assert.equal(settings.get('TAKE_PROFIT_PCT'), 10, 'nothing changed');
+    assert.equal(settings.get('TAKE_PROFIT_PCT'), DEFAULTS.TAKE_PROFIT_PCT, 'nothing changed');
   });
 });
 

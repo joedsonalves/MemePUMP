@@ -51,7 +51,8 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
 function setup(patch: Record<string, unknown> = {}, api: Partial<PumpApi> = {}) {
   const store = tempStore();
   const settings = new Settings(store);
-  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 0, ...patch });
+  // The rules these tests were written for, stated, so a new default does not move them.
+  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 0, PAPER_ENTRY_DELAY_SEC: 0, PAPER_EXIT_DELAY_SEC: 0, STAKE_PCT: 100, EXIT_MODE: 'tp', TAKE_PROFIT_PCT: 10, TRAIL_PCT: 10, STOP_LOSS_PCT: 25, ...patch });
   const log = new Logger(null);
   log.quiet = true;
   log.attachStore(store);
