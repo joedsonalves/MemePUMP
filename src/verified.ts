@@ -60,6 +60,7 @@ export interface SealGateContext {
   inPosition: boolean;
   sweepPending: boolean;
   entriesToday: number;
+  lab?: { gate: boolean; cleared: boolean };
 }
 
 export type SealDecision = { buy: true; reason?: undefined } | { buy: false; reason: string };
@@ -91,6 +92,7 @@ export function decideSeal(coin: SealCoin, ctx: SealGateContext): SealDecision {
     if (!coin.marketCapUsd) return { buy: false, reason: 'market cap desconhecido' };
     if (coin.marketCapUsd > s.VERIFIED_MAX_MC_USD) return { buy: false, reason: `market cap ${usd(coin.marketCapUsd)} acima do limite de ${usd(s.VERIFIED_MAX_MC_USD)}` };
   }
+  if (ctx.lab?.gate && !ctx.lab.cleared) return { buy: false, reason: 'laboratório: selo verde sem lucro comprovado' };
   if (ctx.enginePaused) return { buy: false, reason: 'bot pausado' };
   if (ctx.sweepPending) return { buy: false, reason: 'resgate pendente' };
   if (ctx.inPosition) return { buy: false, reason: 'em posição' };
