@@ -25,6 +25,7 @@ import type { Store } from './store.ts';
 import { resolveEvmAddresses, type TargetIndex, type TargetRow, type Targets } from './targets.ts';
 import { gatherEvidence, ruleVerdict, runTriage, saveTriageRun, verdicts, type Runner, type TriagePick, type TriageResult, type WalletEvidence } from './triage.ts';
 import { chainOfMint, decideSeal, SealWatcher, type SealCoin } from './verified.ts';
+import { buildLabReport, isCleared, lastLabReport, SEAL_SOURCE, type LabReport } from './lab/report.ts';
 
 export interface EngineDeps {
   store: Store;
@@ -41,6 +42,13 @@ export interface EngineDeps {
   now?: () => number;
   // Tests hand in a fake claude; the bot uses the real one.
   triageRunner?: Runner;
+}
+
+export interface LabState {
+  running: boolean;
+  step: string;
+  last: LabReport | null;
+  error: string;
 }
 
 export interface TriageState {
@@ -109,6 +117,9 @@ export class Engine extends EventEmitter {
   private sealErrorSaid = '';
   health: { at: number; checks: Check[] } | null = null;
   triage: TriageState = { running: false, step: '', last: null, error: '' };
+  // The latest lab report decides which sources may trade (LAB_GATE).
+  lab: LabState = { running: false, step: '', last: null, error: '' };
+  private lastLabTry = 0;
   counters = { solMsgs: 0, evmMsgs: 0, parsed: 0, unparsed: 0, targetTrades: 0 };
 
   constructor(deps: EngineDeps) {
@@ -116,6 +127,7 @@ export class Engine extends EventEmitter {
     this.d = deps;
     this.now = deps.now ?? Date.now;
     this.seal = new SealWatcher(deps.store, deps.api, this.now);
+    this.lab.last = lastLabReport(deps.store);
     this.refreshIndex();
     this.restore();
   }
@@ -253,6 +265,7 @@ export class Engine extends EventEmitter {
       inPosition: !!this.open,
       sweepPending: !!this.d.bank.pending(),
       entriesToday: entriesToday(this.d.store, t.mint, day),
+      lab: { gate: s.LAB_GATE, cleared: isCleared(this.lab.last, target.sol_address) },
     });
     const sig = recordSignal(this.d.store, t, target, d, now);
     if (!sig) return;
@@ -428,6 +441,7 @@ export class Engine extends EventEmitter {
           inPosition: !!this.open || this.sealEntering,
           sweepPending: !!this.d.bank.pending(),
           entriesToday: entriesToday(this.d.store, mint, day),
+          lab: { gate: this.d.settings.get('LAB_GATE'), cleared: isCleared(this.lab.last, SEAL_SOURCE) },
         });
       const first = gate();
       if (!first.buy) return this.sealSkip(mint, label, first.reason);
@@ -607,6 +621,12 @@ export class Engine extends EventEmitter {
       this.lastSealRead = now;
       void this.readSeal();
     }
+    // The lab runs by itself every LAB_EVERY_H; a failure waits ten minutes.
+    const labEvery = this.d.settings.get('LAB_EVERY_H') * 3_600_000;
+    if (labEvery > 0 && !this.lab.running && now - (this.lab.last?.at ?? 0) >= labEvery && now - this.lastLabTry >= 10 * 60_000) {
+      this.lastLabTry = now;
+      void this.runLab();
+    }
     await this.syncWallets();
     if (!p && this.d.settings.get('MODE') === 'live' && now - this.lastBalanceAt > 30_000) await this.readLiveBalance();
     if (now - this.lastEvmRound > 60_000 && !this.resolvingEvm) {
@@ -747,6 +767,36 @@ export class Engine extends EventEmitter {
       this.d.log.warn(`Triagem falhou: ${message} — a lista de alvos não mudou`, 'triage');
     }
     this.emit('triage');
+  }
+
+  // Replays the last days of every source and keeps the report: the lab gate
+  // reads the latest one.
+  async runLab(): Promise<void> {
+    if (this.lab.running) return;
+    this.lab = { ...this.lab, running: true, step: 'lendo os sinais dos últimos dias', error: '' };
+    this.emit('lab');
+    try {
+      const report = await buildLabReport({
+        store: this.d.store,
+        api: this.d.api,
+        settings: this.d.settings.all(),
+        now: this.now(),
+        onProgress: (done, total) => {
+          this.lab.step = `baixando candles de 1 s: ${done}/${total} moedas`;
+          this.emit('lab');
+        },
+      });
+      this.lab = { running: false, step: '', last: report, error: '' };
+      const cleared = report.sources.filter((x) => x.cleared).map((x) => x.label);
+      this.d.log.info(
+        `Laboratório: ${report.replayed} sinais refeitos em ${report.days} dias, média ${report.overall.evPct.toFixed(1)}% por operação; ${cleared.length ? `aprovadas: ${cleared.join(', ')}` : 'nenhuma fonte aprovada'}`,
+        'lab',
+      );
+    } catch (e) {
+      this.lab = { ...this.lab, running: false, step: '', error: (e as Error).message };
+      this.d.log.warn(`Laboratório falhou: ${(e as Error).message}`, 'lab');
+    }
+    this.emit('lab');
   }
 
   setPaused(paused: boolean): void {

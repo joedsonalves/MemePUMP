@@ -17,6 +17,8 @@ export interface GateContext {
   sweepPending: boolean;
   // How many times I already entered this coin today (São Paulo day).
   entriesToday: number;
+  // Whether the lab cleared this target, and whether that matters (LAB_GATE).
+  lab?: { gate: boolean; cleared: boolean };
 }
 
 export type Decision = { copy: true; reason?: undefined } | { copy: false; reason: string };
@@ -59,6 +61,7 @@ export function decide(trade: Trade, ctx: GateContext): Decision {
   }
   const ageSec = (ctx.now - trade.at) / 1000;
   if (s.MAX_SIGNAL_AGE_SEC > 0 && ageSec > s.MAX_SIGNAL_AGE_SEC) return { copy: false, reason: `sinal velho (${Math.round(ageSec)}s)` };
+  if (ctx.lab?.gate && !ctx.lab.cleared) return { copy: false, reason: 'laboratório: carteira sem lucro comprovado' };
   if (ctx.enginePaused) return { copy: false, reason: 'bot pausado' };
   if (ctx.sweepPending) return { copy: false, reason: 'resgate pendente' };
   if (ctx.inPosition) return { copy: false, reason: 'em posição' };

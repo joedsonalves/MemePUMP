@@ -39,6 +39,12 @@ test('a sell is never a signal to buy', () => {
   assert.equal(decide(buy({ side: 'sell' }), ctx()).reason, 'não é compra');
 });
 
+test('with the lab gate on, a target the lab has not cleared is kept but not copied', () => {
+  assert.equal(decide(buy(), ctx({ lab: { gate: true, cleared: false } })).reason, 'laboratório: carteira sem lucro comprovado');
+  assert.deepEqual(decide(buy(), ctx({ lab: { gate: true, cleared: true } })), { copy: true });
+  assert.deepEqual(decide(buy(), ctx({ lab: { gate: false, cleared: false } })), { copy: true }, 'the gate off lets it through');
+});
+
 test('on the green seal a target buy is kept but never copied', () => {
   assert.equal(decide(buy(), ctx({}, { STRATEGY: 'verified' })).reason, 'entrada em selo verde: não copio alvos');
 });

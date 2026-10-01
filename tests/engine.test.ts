@@ -52,7 +52,7 @@ function setup(patch: Record<string, unknown> = {}, api: Partial<PumpApi> = {}) 
   const store = tempStore();
   const settings = new Settings(store);
   // The rules these tests were written for, stated, so a new default does not move them.
-  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 0, PAPER_ENTRY_DELAY_SEC: 0, PAPER_EXIT_DELAY_SEC: 0, STAKE_PCT: 100, EXIT_MODE: 'tp', TAKE_PROFIT_PCT: 10, TRAIL_PCT: 10, STOP_LOSS_PCT: 25, ...patch });
+  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 0, PAPER_ENTRY_DELAY_SEC: 0, PAPER_EXIT_DELAY_SEC: 0, STAKE_PCT: 100, EXIT_MODE: 'tp', TAKE_PROFIT_PCT: 10, TRAIL_PCT: 10, STOP_LOSS_PCT: 25, LAB_GATE: false, ...patch });
   const log = new Logger(null);
   log.quiet = true;
   log.attachStore(store);
@@ -261,4 +261,15 @@ test('two coins sealed in the same read make one position; the other is skipped 
   assert.equal(engine.seal.get(OTHER)?.reason, 'em posição');
   await until(() => positions.current()?.status === 'open');
   assert.equal(positions.current()?.mint, MINT);
+});
+
+test('with the lab gate on, a target buy waits for the lab to clear the wallet', async () => {
+  const { engine, store, positions } = setup({ LAB_GATE: true });
+  engine.ingestSolana(...wire(A, 'buy', 120, 0.000005));
+  assert.equal(recentSignals(store)[0]!.reason, 'laboratório: carteira sem lucro comprovado');
+  const cleared = { key: A, label: 'midtermdevv', summary: { n: 30, evPct: 8, medianPct: 2, winPct: 55, logGrowthPct: 1.2 }, byDay: [], cleared: true, why: 'cresce a banca' };
+  engine.lab.last = { at: Date.now(), days: 3, rule: '', stakePct: 25, replayed: 30, unreplayable: 0, overall: cleared.summary, sources: [cleared] };
+  engine.ingestSolana(...wire(A, 'buy', 120, 0.000005, OTHER));
+  await until(() => !!positions.current());
+  assert.equal(positions.current()?.mint, OTHER);
 });

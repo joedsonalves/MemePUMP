@@ -105,4 +105,5 @@ test('the seal gates, in order', () => {
   assert.equal(decideSeal(coin(), ctx({}, { sweepPending: true })).reason, 'resgate pendente');
   assert.equal(decideSeal(coin(), ctx({}, { inPosition: true })).reason, 'em posição');
   assert.equal(decideSeal(coin(), ctx({}, { entriesToday: 1 })).reason, 'já operada hoje');
+  assert.equal(decideSeal(coin(), ctx({}, { lab: { gate: true, cleared: false } })).reason, 'laboratório: selo verde sem lucro comprovado');
 });
