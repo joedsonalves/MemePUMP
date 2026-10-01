@@ -41,38 +41,31 @@ verde" card.
 Ports on this machine: MemeOmega 8500 · MemeSol 8600 · Memetic 8700 ·
 **MemePUMP 8800**. Port 9222 is taken by something else — do not use it.
 
-## Status on 2026-09-28, 08:50 São Paulo
+## Status on 2026-10-01 — read this before changing anything
 
-- Paper running since 07:09 São Paulo on list #1 (top 40, daily, combined).
-  First day: **24 trades, 8 wins / 16 losses, −$92.32**; the paper bank is
-  down to **$7.68**, most of it lost copying **xanse**.
-- Exits as I set them: **trailing** (arms at +10%, gives back 10% of the
-  stake) and **stop loss 15%**, time limit off —
-  [[ADR 007 - A 25% stop, and a trailing measured on the stake]].
-- **Triage v2** is built and on (`TRIAGE_ENABLED`), but **I have not run it
-  yet**: I want to press the button myself on the dashboard, likely top 100 →
-  keep 20. The rules alone drop 10 of today's 40 (xanse and Gladey among
-  them) — [[ADR 008 - Rules first, then Claude]]. Keep is a ceiling: fewer
-  eligible means a shorter list, none means the list stays as it is.
-- The dashboard has a **P&L calendar** under Operações: one card per day
-  (P&L, wins, losses, trades, hit rate), month by month, a year select, and
-  Papel / Real / both. Days follow `TIMEZONE`, by the time a trade closed.
-- **A creator's own launch buy is never copied** (`SKIP_CREATOR_BUYS`):
-  three of the first seven copies were Gladey's dev buys —
-  [[Copying a creator's buy is buying their exit]].
-- The morning's paper trades: Provo +$26.88, 0x73bd +$246.79 (tripled while I
-  had stopped the bot), OpenToEsex −$230.34, SCAR −$45.79, Community +$15.33,
-  Bob −$34.01, and Heist open. Every copied buy was a real, signed buy.
-- Who the day's copies came from: **xanse** 12 trades, 2 wins, −$258.08 (a
-  sniper that sells within a minute; the copy arrives after the move) ·
-  **Gladey** 4, −$79.91 (a launcher; its launch buys are now filtered) ·
-  **DEGEN4LIFECHUDS** 5, −$4.36 · **megz0101** 2, +$3.24 · **gr3gor14n** 1,
-  +$246.79. Without xanse the day would be +$165.76: dropping wallets like
-  that one is what the triage is for.
-- 99 pull requests merged, 145 tests, all offline. Run them with
-  `npm test` (or `test.bat`): a bare `node --test` also walks into
-  `data/chrome-profile` and runs the test files of a Chrome extension there.
-- The pump.fun wallet holds $0, so live cannot trade yet.
+- **Four days of paper said no.** Copytrade lost US$ 313 in 91 trades (26%
+  wins) and the green seal lost US$ 29 in 6. Replaying every signal on
+  pump.fun's 1-second bars showed that **copying the leaderboard loses at
+  any speed and under any exit rule**: the coins these wallets buy fall
+  about 43% (median) within 30 minutes, and even mirroring a wallet in and
+  out half a second behind it averages −6% per trade. Slow strategies on
+  established coins (breakout, dip, momentum on 15-minute bars) did not
+  beat a no-signal baseline either, and that baseline lost about 4% a
+  trade. The detail is in [[The first four days, replayed]].
+- What changed, per [[ADR 010 - Evidence before money]]:
+  - **25% of the bank per trade** instead of MAX.
+  - **Exits:** trailing armed at +40%, 20% of the stake from the peak,
+    stop at 20%.
+  - **Paper fills at the measured live speed** (4 s in, 2 s out).
+  - **A lab** replays every source's last 3 days on 1-second bars every
+    6 hours. **The gate lets the bot trade only sources that grew the bank
+    there.** With today's data nothing is cleared, so the bot records and
+    does not buy.
+- **The Claude triage is off.** It ranked wallets by their own P&L, which
+  says nothing about following them; the lab measures exactly that.
+- **Do not go live** until a source has been cleared and then stayed
+  cleared on days the lab had not seen.
+- The pump.fun wallet holds $0.
 
 ## Where the data comes from
 
@@ -86,12 +79,13 @@ Ports on this machine: MemeOmega 8500 · MemeSol 8600 · Memetic 8700 ·
 
 ## Open
 
-- **Which targets are worth copying.** The daily board ranks by P&L, and a
-  launcher or a one-minute sniper can top it. Pausing xanse, turning the
-  triage on, or sorting by *realized* are the levers; decide from paper data.
-- **How young is too young.** Signals now record the coin's creation time;
-  measure the result by coin age at the target's buy before adding a gate.
-- Trailing vs stop win: run both in paper and compare.
-- Going live: fund the wallet, run the panel test on the dashboard, flip the
-  switch (it asks to confirm).
-- Real sweeps to Phantom: automate **Retirar** only after a live week.
+- **Is there any edge at all for a bot that trades through the web app?**
+  Costs are about 4.5% per round trip (fees and impact), and a fill comes
+  about 6 s after the signal. Every idea goes through the lab before it
+  touches the bank.
+- **More wallets to judge.** The lab can only clear wallets the bot
+  records. Tracking the whole top 100 (and the weekly and monthly boards)
+  gives it more to look at; most will fail.
+- **Execution speed** was ruled out for copying (mirroring at 0.5 s still
+  loses). It only matters again if another signal shows an edge that
+  delay destroys.
