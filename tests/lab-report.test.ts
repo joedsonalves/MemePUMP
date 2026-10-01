@@ -92,6 +92,32 @@ test('bars are fetched once: a second report reads them from the database', asyn
   assert.equal(calls(), first);
 });
 
+test('a coin pump.fun fails to serve is skipped and retried later; it never sinks the report', async () => {
+  const { store, add, api } = setup();
+  for (let h = 1; h <= 3; h++) add(GOOD, 'up', h);
+  const broken = add(BAD, 'down', 2);
+  const flaky = {
+    getCandles: async (chain: string, mint: string, o: { res: BarWidth; to?: number; count?: number }) => {
+      if (mint === broken) throw new Error('pump.fun respondeu 503');
+      return api.getCandles(chain, mint, o);
+    },
+  };
+  const r = await buildLabReport({ store, api: flaky, settings: S, now: NOW });
+  assert.equal(r.replayed, 3);
+  assert.equal(r.unreplayable, 1);
+  // Next run, pump.fun answers: the coin is fetched and judged.
+  const again = await buildLabReport({ store, api, settings: S, now: NOW + 60_000 });
+  assert.equal(again.replayed, 4);
+  assert.equal(again.unreplayable, 0);
+});
+
+test('when pump.fun serves nothing at all, the run fails instead of writing an empty verdict', async () => {
+  const { store, add } = setup();
+  add(GOOD, 'up', 2);
+  await assert.rejects(() => buildLabReport({ store, api: { getCandles: async () => { throw new Error('503'); } }, settings: S, now: NOW }), /nenhum dos 1 sinais/);
+  assert.equal(lastLabReport(store), null);
+});
+
 test('a coin that got the green seal is replayed as the seal source', async () => {
   const { store, api } = setup();
   const at = NOW - 2 * 3_600_000;
