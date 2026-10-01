@@ -207,6 +207,33 @@ export const MIGRATIONS: readonly string[] = [
   create index verified_coins_seen on verified_coins (first_seen_at);
   alter table positions add column strategy text not null default 'copy';
   `,
+  // 5 — the lab: the 1-second bars it replays signals on (pump.fun keeps
+  // them for 7 days, so they are kept here), which stretches of each coin
+  // were already fetched, and every report it wrote.
+  `
+  create table lab_bars (
+    mint text not null,
+    t integer not null,
+    o real not null,
+    h real not null,
+    l real not null,
+    c real not null,
+    v real not null,
+    n integer not null,
+    primary key (mint, t)
+  ) without rowid;
+  create table lab_fetched (
+    mint text not null,
+    from_t integer not null,
+    to_t integer not null
+  );
+  create index lab_fetched_mint on lab_fetched (mint);
+  create table lab_reports (
+    id integer primary key,
+    at integer not null,
+    report text not null
+  );
+  `,
 ];
 
 export type Row = Record<string, unknown>;

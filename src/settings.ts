@@ -26,6 +26,10 @@ export interface SettingsValues {
   VERIFIED_PRICE_WAIT_SEC: number;
   VERIFIED_MAX_COIN_AGE_H: number;
   VERIFIED_MAX_MC_USD: number;
+  LAB_GATE: boolean;
+  LAB_DAYS: number;
+  LAB_MIN_TRADES: number;
+  LAB_EVERY_H: number;
   BANK_BASE_USD: number;
   SWEEPS_ENABLED: boolean;
   SWEEP_CEILING_USD: number;
@@ -87,6 +91,12 @@ export const DEFAULTS: SettingsValues = {
   VERIFIED_PRICE_WAIT_SEC: 30,
   VERIFIED_MAX_COIN_AGE_H: 0,
   VERIFIED_MAX_MC_USD: 0,
+  // Nothing trades until it has proven itself in the lab: on 2026-10-01 no
+  // source I watched had, and copying them lost at every speed I replayed.
+  LAB_GATE: true,
+  LAB_DAYS: 3,
+  LAB_MIN_TRADES: 20,
+  LAB_EVERY_H: 6,
   BANK_BASE_USD: 100,
   SWEEPS_ENABLED: true,
   SWEEP_CEILING_USD: 800,
@@ -117,11 +127,12 @@ export const DEFAULTS: SettingsValues = {
   MY_WALLET_EVM: '',
 };
 
-export type Group = 'estrategia' | 'selo' | 'banca' | 'execucao' | 'alvos' | 'feed' | 'triagem' | 'sistema';
+export type Group = 'estrategia' | 'selo' | 'lab' | 'banca' | 'execucao' | 'alvos' | 'feed' | 'triagem' | 'sistema';
 
 export const GROUPS: Record<Group, string> = {
   estrategia: 'Estratégia',
   selo: 'Selo verde (moedas verificadas)',
+  lab: 'Laboratório',
   banca: 'Banca e resgates',
   execucao: 'Execução',
   alvos: 'Alvos',
@@ -174,6 +185,11 @@ export const FIELDS: FieldDef[] = [
   { key: 'VERIFIED_PRICE_WAIT_SEC', group: 'selo', type: 'number', min: 1, max: 600, step: 1, label: 'Espera por um preço no feed (s)', help: 'Só entro depois de ver a moeda negociar no feed do pump.fun: é ele que dá o preço para o trailing e os stops. Sem negociação neste tempo, não compro — o feed não cobre todas as moedas com selo (a HOOKED, por exemplo).' },
   { key: 'VERIFIED_MAX_COIN_AGE_H', group: 'selo', type: 'number', min: 0, max: 1_000_000, step: 1, zeroOff: true, label: 'Idade máxima da moeda (h)', help: 'Só compro moedas criadas há no máximo estas horas; o pump.fun também dá o selo a tokens antigos. 0 = qualquer idade.' },
   { key: 'VERIFIED_MAX_MC_USD', group: 'selo', type: 'number', min: 0, max: 10_000_000_000_000, step: 1000, zeroOff: true, label: 'Market cap máximo (US$)', help: 'Não compro acima deste market cap no momento do selo. 0 = sem limite.' },
+
+  { key: 'LAB_GATE', group: 'lab', type: 'boolean', label: 'Só operar o que o laboratório aprovou', help: 'Ligado, o bot só entra em sinais de uma fonte (carteira ou selo verde) que, refeita nos candles de 1 s com atrasos, taxas e impacto reais, fez a banca crescer nos últimos dias. Desligado, entra em tudo que passa pelos filtros — o que perdeu dinheiro em todos os testes de 01/10.' },
+  { key: 'LAB_DAYS', group: 'lab', type: 'number', min: 1, max: 7, step: 1, label: 'Dias refeitos', help: 'Quantos dias de sinais o laboratório refaz. O pump.fun guarda candles de 1 s por 7 dias.' },
+  { key: 'LAB_MIN_TRADES', group: 'lab', type: 'number', min: 1, max: 1000, step: 1, label: 'Mínimo de sinais para aprovar', help: 'Uma fonte com menos sinais refeitos que isto não é aprovada, por melhor que pareça: poucas operações provam pouco.' },
+  { key: 'LAB_EVERY_H', group: 'lab', type: 'number', min: 0, max: 168, step: 1, zeroOff: true, label: 'Rodar a cada (h)', help: 'O laboratório roda sozinho neste intervalo (e pelo botão no painel). 0 = só pelo botão.' },
 
   { key: 'BANK_BASE_USD', group: 'banca', type: 'number', min: 0, max: 1_000_000, step: 10, label: 'Base (US$)', help: 'O que fica na carteira do pump.fun depois de um resgate. Em papel, é também o saldo inicial.' },
   { key: 'SWEEPS_ENABLED', group: 'banca', type: 'boolean', label: 'Resgates ligados', help: 'Desligado, nada é resgatado nem pelo teto nem pela virada do dia.' },
@@ -232,7 +248,7 @@ export function validate(key: string, raw: unknown): SettingsValues[SettingKey] 
       if (typeof n !== 'number' || !Number.isFinite(n)) throw new SettingsError(`${field.label}: precisa ser um número`);
       if (field.min !== undefined && n < field.min) throw new SettingsError(`${field.label}: mínimo ${field.min}`);
       if (field.max !== undefined && n > field.max) throw new SettingsError(`${field.label}: máximo ${field.max}`);
-      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY' || field.key === 'VERIFIED_MAX_NEW_PER_READ') && !Number.isInteger(n)) {
+      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY' || field.key === 'VERIFIED_MAX_NEW_PER_READ' || field.key === 'LAB_DAYS' || field.key === 'LAB_MIN_TRADES') && !Number.isInteger(n)) {
         throw new SettingsError(`${field.label}: precisa ser inteiro`);
       }
       // 0 is off, but a read every second or two would eat the whole budget.
