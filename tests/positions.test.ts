@@ -4,25 +4,27 @@ import { evaluateExit, pnlPct, Positions, trailState } from '../src/positions.ts
 import { DEFAULTS } from '../src/settings.ts';
 import { tempStore } from './helpers.ts';
 
+// The rules these tests are about, stated: the defaults move with the evidence.
+const RULES = { ...DEFAULTS, EXIT_MODE: 'tp' as const, TAKE_PROFIT_PCT: 10, TRAIL_PCT: 10, STOP_LOSS_PCT: 25, MAX_HOLD_MIN: 0 };
 const T0 = Date.UTC(2026, 8, 27, 22, 0, 0);
 // $100 bought 20M tokens at $0.000005.
 const P = { tokens: 20_000_000, cost_usd: 100, opened_at: T0 };
 
 test('+10% of value over cost fires the take profit, not a tick earlier', () => {
-  assert.equal(evaluateExit(P, 0.00000549, T0 + 1000, DEFAULTS), null);
-  const call = evaluateExit(P, 0.0000055, T0 + 1000, DEFAULTS);
+  assert.equal(evaluateExit(P, 0.00000549, T0 + 1000, RULES), null);
+  const call = evaluateExit(P, 0.0000055, T0 + 1000, RULES);
   assert.equal(call?.reason, 'tp');
   assert.ok(Math.abs((call?.pnlPct ?? 0) - 10) < 1e-9);
 });
 
-test('with the defaults a 25% fall sells, and nothing sooner; the time limit is off', () => {
-  assert.equal(evaluateExit(P, 0.00000376, T0 + 10 * 86_400_000, DEFAULTS), null, '−24.8% holds');
-  assert.equal(evaluateExit(P, 0.00000375, T0, DEFAULTS)?.reason, 'sl', '−25% sells');
+test('with a 25% stop a 25% fall sells, and nothing sooner; the time limit is off', () => {
+  assert.equal(evaluateExit(P, 0.00000376, T0 + 10 * 86_400_000, RULES), null, '−24.8% holds');
+  assert.equal(evaluateExit(P, 0.00000375, T0, RULES)?.reason, 'sl', '−25% sells');
 });
 
 // My own example: $100 in. Round numbers so the dollars read as dollars.
 const STAKE = { tokens: 100, cost_usd: 100, opened_at: T0 };
-const TRAIL = { ...DEFAULTS, EXIT_MODE: 'trailing' as const };
+const TRAIL = { ...RULES, EXIT_MODE: 'trailing' as const };
 
 test('trailing: reaching $110 does not sell, it arms', () => {
   assert.equal(evaluateExit(STAKE, 1.1, T0, TRAIL, 1.1), null);
@@ -54,29 +56,29 @@ test('trailing: a take profit of 0 arms it from the entry, and a distance of 0 t
 });
 
 test('stop win and trailing never mix: in stop win mode the peak is irrelevant', () => {
-  assert.equal(evaluateExit(STAKE, 1.1, T0, DEFAULTS, 1.1)?.reason, 'tp');
-  assert.equal(evaluateExit(STAKE, 1.05, T0, DEFAULTS, 10), null);
+  assert.equal(evaluateExit(STAKE, 1.1, T0, RULES, 1.1)?.reason, 'tp');
+  assert.equal(evaluateExit(STAKE, 1.05, T0, RULES, 10), null);
 });
 
 test('a stop loss, when I turn it on', () => {
-  const s = { ...DEFAULTS, STOP_LOSS_PCT: 20 };
+  const s = { ...RULES, STOP_LOSS_PCT: 20 };
   assert.equal(evaluateExit(P, 0.0000041, T0, s), null);
   assert.equal(evaluateExit(P, 0.000004, T0, s)?.reason, 'sl');
 });
 
 test('a time stop, when I turn it on', () => {
-  const s = { ...DEFAULTS, MAX_HOLD_MIN: 30 };
+  const s = { ...RULES, MAX_HOLD_MIN: 30 };
   assert.equal(evaluateExit(P, 0.000005, T0 + 29 * 60_000, s), null);
   assert.equal(evaluateExit(P, 0.000005, T0 + 30 * 60_000, s)?.reason, 'time');
 });
 
 test('a take profit of 0 means no take profit at all', () => {
-  assert.equal(evaluateExit(P, 0.001, T0, { ...DEFAULTS, TAKE_PROFIT_PCT: 0 }), null);
+  assert.equal(evaluateExit(P, 0.001, T0, { ...RULES, TAKE_PROFIT_PCT: 0 }), null);
 });
 
 test('no price or no tokens is never an exit signal', () => {
-  assert.equal(evaluateExit(P, 0, T0, DEFAULTS), null);
-  assert.equal(evaluateExit({ ...P, tokens: 0 }, 0.01, T0, DEFAULTS), null);
+  assert.equal(evaluateExit(P, 0, T0, RULES), null);
+  assert.equal(evaluateExit({ ...P, tokens: 0 }, 0.01, T0, RULES), null);
 });
 
 test('the lifecycle: opening → open → closing → closed, with the P&L', () => {

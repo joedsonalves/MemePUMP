@@ -8,6 +8,7 @@ export interface SettingsValues {
   MODE: 'paper' | 'live';
   STRATEGY: 'copy' | 'verified';
   MIN_TARGET_BUY_USD: number;
+  STAKE_PCT: number;
   TAKE_PROFIT_PCT: number;
   EXIT_MODE: 'tp' | 'trailing';
   TRAIL_PCT: number;
@@ -34,6 +35,8 @@ export interface SettingsValues {
   VERIFY_ON_PROFILE: boolean;
   PAPER_USES_BROWSER: boolean;
   PAPER_IMPACT_PCT: number;
+  PAPER_ENTRY_DELAY_SEC: number;
+  PAPER_EXIT_DELAY_SEC: number;
   CONFIRM_TIMEOUT_SEC: number;
   CHROME_PATH: string;
   FEED_MODE: 'processed' | 'lite';
@@ -57,12 +60,18 @@ export const DEFAULTS: SettingsValues = {
   MODE: 'paper',
   STRATEGY: 'copy',
   MIN_TARGET_BUY_USD: 50,
-  TAKE_PROFIT_PCT: 10,
-  EXIT_MODE: 'tp',
-  TRAIL_PCT: 10,
-  // I set the stop at 25% on 2026-09-28, after one copy held the whole
-  // bankroll at −62% with nothing to take it out.
-  STOP_LOSS_PCT: 25,
+  // A quarter of the bank per trade. All-in turned every signal set with a
+  // positive average into a loss in the 2026-10-01 backtest: one −60% trade
+  // wipes out several wins. See "The first four days, replayed".
+  STAKE_PCT: 25,
+  // The exits that held up best across every signal set in that backtest:
+  // arm the trailing at +40%, give back 20% of the stake from the peak, stop
+  // at −20%. Arming at +5% sold winners for less than the 4.5% round trip
+  // costs, and a 10% stop was hit by noise.
+  TAKE_PROFIT_PCT: 40,
+  EXIT_MODE: 'trailing',
+  TRAIL_PCT: 20,
+  STOP_LOSS_PCT: 20,
   MAX_HOLD_MIN: 0,
   EXIT_ON_TARGET_SELL: false,
   SKIP_CREATOR_BUYS: true,
@@ -87,6 +96,10 @@ export const DEFAULTS: SettingsValues = {
   VERIFY_ON_PROFILE: false,
   PAPER_USES_BROWSER: true,
   PAPER_IMPACT_PCT: 1,
+  // What a live trade takes from the decision to the fill, measured on the
+  // real panel: navigation, MAX or the amount, the click, the confirmation.
+  PAPER_ENTRY_DELAY_SEC: 4,
+  PAPER_EXIT_DELAY_SEC: 2,
   CONFIRM_TIMEOUT_SEC: 60,
   CHROME_PATH: '',
   FEED_MODE: 'processed',
@@ -142,6 +155,7 @@ export const FIELDS: FieldDef[] = [
   { key: 'MODE', group: 'estrategia', type: 'enum', guarded: true, label: 'Modo', help: 'Papel roda tudo e para antes do clique de compra/venda. Real clica de verdade.', options: [{ value: 'paper', label: 'Papel' }, { value: 'live', label: 'Real' }] },
   { key: 'STRATEGY', group: 'estrategia', type: 'enum', label: 'Entrada', help: 'Copytrade: compro quando um alvo compra. Selo verde: não copio carteira nenhuma — compro a moeda assim que o pump.fun a coloca na lista de verificadas (o selo verde ao lado do nome). All-in, saídas, stops e banca são os mesmos nas duas.', options: [{ value: 'copy', label: 'Copytrade (compras dos alvos)' }, { value: 'verified', label: 'Selo verde (moedas recém-verificadas)' }] },
   { key: 'MIN_TARGET_BUY_USD', group: 'estrategia', type: 'number', min: 0, max: 1_000_000, step: 5, zeroOff: true, label: 'Compra mínima do alvo (US$)', help: 'Só copio compras do alvo a partir deste valor. 0 = qualquer valor.' },
+  { key: 'STAKE_PCT', group: 'estrategia', type: 'number', min: 1, max: 100, step: 1, label: 'Quanto entra por operação (% da banca)', help: 'A parte do saldo que cada entrada usa. 100 = tudo (o MAX do site). Apostar tudo transformou em prejuízo até os sinais com média positiva no teste de 01/10: uma perda de −60% apaga várias vitórias.' },
   { key: 'EXIT_MODE', group: 'estrategia', type: 'enum', label: 'Saída no lucro', help: 'Stop win: vendo 100% ao atingir o take profit. Trailing: atingir o take profit não vende — arma o trailing, que segue o pico.', options: [{ value: 'tp', label: 'Stop win' }, { value: 'trailing', label: 'Trailing stop' }] },
   { key: 'TAKE_PROFIT_PCT', group: 'estrategia', type: 'number', min: 0, max: 10_000, step: 0.5, zeroOff: true, label: 'Take profit (%)', help: 'Stop win: vendo 100% quando o valor passa o custo nesta porcentagem. Trailing: é o lucro que arma o trailing (0 = armado desde a entrada).' },
   { key: 'TRAIL_PCT', group: 'estrategia', type: 'number', min: 0, max: 1000, step: 0.5, zeroOff: true, label: 'Distância do trailing (% do aporte)', help: 'Medida em dólares sobre o valor investido, não sobre o pico: com US$ 100 e 10%, vendo quando o valor cai US$ 10 a partir do pico — de 1.000 para 990. 0 = sem trailing.' },
@@ -171,6 +185,8 @@ export const FIELDS: FieldDef[] = [
   { key: 'VERIFY_ON_PROFILE', group: 'execucao', type: 'boolean', label: 'Conferir no perfil do alvo', help: 'Antes de comprar, confiro na Atividade do alvo que foi COMPRA. Cuidado: a Atividade do pump.fun mostra as compras BuyV2 como transferência, então isto recusa compras reais. Deixe desligado; o feed já distingue compra de transferência.' },
   { key: 'PAPER_USES_BROWSER', group: 'execucao', type: 'boolean', label: 'Papel usa o navegador', help: 'Em papel, abro a moeda e aperto MAX de verdade, parando antes de comprar.' },
   { key: 'PAPER_IMPACT_PCT', group: 'execucao', type: 'number', min: 0, max: 50, step: 0.1, label: 'Impacto simulado no papel (%)', help: 'Quanto a minha própria ordem mexe no preço, na entrada e na saída simuladas.' },
+  { key: 'PAPER_ENTRY_DELAY_SEC', group: 'execucao', type: 'number', min: 0, max: 60, step: 0.5, label: 'Atraso simulado na compra (s)', help: 'No papel, a compra é precificada pela primeira negociação depois deste tempo — o que o modo real leva para abrir a moeda, preencher o valor, clicar e confirmar.' },
+  { key: 'PAPER_EXIT_DELAY_SEC', group: 'execucao', type: 'number', min: 0, max: 60, step: 0.5, label: 'Atraso simulado na venda (s)', help: 'No papel, a venda é precificada pela primeira negociação depois deste tempo — o clique na venda rápida e a confirmação.' },
   { key: 'CONFIRM_TIMEOUT_SEC', group: 'execucao', type: 'number', min: 5, max: 600, step: 1, label: 'Espera pela confirmação (s)', help: 'Quanto espero a minha compra/venda aparecer no feed ou no aviso do site.' },
   { key: 'CHROME_PATH', group: 'execucao', type: 'string', label: 'Caminho do Chrome', help: 'Vazio = encontro sozinho.' },
 
