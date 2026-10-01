@@ -26,6 +26,7 @@ does not transfer between them without checking.**
 - [[ADR 007 - A 25% stop, and a trailing measured on the stake]]
 - [[ADR 008 - Rules first, then Claude]]
 - [[ADR 009 - A second entry, the green seal]]
+- [[ADR 010 - Evidence before money]]
 
 ## Measurements
 
@@ -33,6 +34,7 @@ does not transfer between them without checking.**
 - [[The REST endpoints, measured]] — what throttles and what does not
 - [[The first paper hour]] — 4.5 s from block to fill, and the stop question
 - [[The top 40 on day one]] — who traded, who only won, and whose streaks they were
+- [[The first four days, replayed]] — every signal on 1 s bars: copying loses at any speed
 
 ## Reference
 
