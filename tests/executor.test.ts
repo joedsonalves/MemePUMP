@@ -11,7 +11,7 @@ import { tempStore } from './helpers.ts';
 // Paper without the browser: the simulation must never depend on Chrome.
 function setup() {
   const settings = new Settings(tempStore());
-  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 1 });
+  settings.patch({ PAPER_USES_BROWSER: false, PAPER_IMPACT_PCT: 1, PAPER_ENTRY_DELAY_SEC: 0, PAPER_EXIT_DELAY_SEC: 0 });
   const market = new Market();
   const noBrowser = { info: { loggedIn: false }, ensure: async () => { throw new Error('no chrome in tests'); } } as unknown as BotBrowser;
   return { settings, market, exec: new Executor(noBrowser, settings, market, () => {}, { paperTickMs: 200 }) };
@@ -24,7 +24,7 @@ function tick(market: Market, mint: string, priceUsd: number) {
 
 test('a paper buy takes the whole balance at the next feed price, plus impact and the target\'s fee rate', async () => {
   const { market, exec } = setup();
-  const p = exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 0.000004, feeRate: 0.0125, paperBalanceUsd: 100 });
+  const p = exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 0.000004, feeRate: 0.0125, stakeUsd: 100, balanceUsd: 100 });
   // The trade that arrives after the would-be click is the one that prices it.
   setTimeout(() => tick(market, 'M', 0.000005), 20);
   const r = await p;
@@ -38,9 +38,24 @@ test('a paper buy takes the whole balance at the next feed price, plus impact an
   assert.match(r.note, /navegador desligado/);
 });
 
+test('a paper buy puts in the stake, not the bank, and waits the live delay before it meets a price', async () => {
+  const { settings, market, exec } = setup();
+  settings.patch({ PAPER_ENTRY_DELAY_SEC: 0.3 });
+  const t0 = Date.now();
+  // A trade during the delay is not the one I would have met.
+  setTimeout(() => tick(market, 'D', 0.000001), 50);
+  setTimeout(() => tick(market, 'D', 0.000002), 400);
+  const r = await exec.buy({ mint: 'D', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 0.000001, feeRate: 0, stakeUsd: 25, balanceUsd: 100 });
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  assert.equal(r.costUsd, 25);
+  assert.ok(Date.now() - t0 >= 300);
+  assert.ok(Math.abs(r.priceUsd - 0.00000202) < 1e-15, 'the trade after the delay, plus impact');
+});
+
 test('with no trade in time the paper buy falls back to the signal price and says so', async () => {
   const { exec } = setup();
-  const r = await exec.buy({ mint: 'Q', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 0.00001, feeRate: 0, paperBalanceUsd: 50 });
+  const r = await exec.buy({ mint: 'Q', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 0.00001, feeRate: 0, stakeUsd: 50, balanceUsd: 50 });
   assert.equal(r.ok, true);
   if (r.ok) {
     assert.ok(Math.abs(r.priceUsd - 0.0000101) < 1e-15);
@@ -50,7 +65,7 @@ test('with no trade in time the paper buy falls back to the signal price and say
 
 test('an empty paper bank is a refusal, not a zero-sized position', async () => {
   const { exec } = setup();
-  const r = await exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 1, feeRate: 0, paperBalanceUsd: 0 });
+  const r = await exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 1, feeRate: 0, stakeUsd: 0, balanceUsd: 0 });
   assert.equal(r.ok, false);
   if (!r.ok) assert.equal(r.reason, 'saldo de papel zerado');
 });
@@ -68,7 +83,7 @@ test('a paper sell meets the next trade, minus impact and the fee', async () => 
 test('a live buy without a browser fails with the reason instead of pretending', async () => {
   const { settings, exec } = setup();
   settings.setMode('live', true);
-  const r = await exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 1, feeRate: 0, paperBalanceUsd: 100 });
+  const r = await exec.buy({ mint: 'M', chain: 'solana', symbol: 'S', targetSol: 'T', signalPriceUsd: 1, feeRate: 0, stakeUsd: 100, balanceUsd: 100 });
   assert.equal(r.ok, false);
   if (!r.ok) assert.match(r.reason, /Chrome do bot indisponível/);
 });

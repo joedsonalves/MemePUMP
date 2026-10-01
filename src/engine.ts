@@ -330,7 +330,8 @@ export class Engine extends EventEmitter {
         targetSol: e.targetSol ?? '',
         signalPriceUsd: e.priceUsd,
         feeRate: e.feeRate,
-        paperBalanceUsd: this.d.bank.state().balance_usd,
+        stakeUsd: this.stakeUsd(),
+        balanceUsd: this.d.bank.state().balance_usd,
       });
       if (!r.ok) return fail(r.reason, r.latency);
       const all = { ...latency, ...r.latency, signal_to_fill: this.now() - e.receivedAt };
@@ -359,6 +360,12 @@ export class Engine extends EventEmitter {
     } catch (err) {
       fail(`erro inesperado: ${(err as Error).message}`);
     }
+  }
+
+  // The dollars one entry puts in: STAKE_PCT of the bank, never more than it.
+  private stakeUsd(): number {
+    const balance = this.d.bank.state().balance_usd;
+    return Math.min(balance, (balance * this.d.settings.get('STAKE_PCT')) / 100);
   }
 
   // ── the green seal ───────────────────────────────────────────────────
