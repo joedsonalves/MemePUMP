@@ -50,7 +50,7 @@ interface Event {
   feeRate: number;
 }
 
-type Lab = Pick<SettingsValues, 'LAB_DAYS' | 'LAB_MIN_TRADES' | 'STAKE_PCT' | 'TIMEZONE' | 'MIN_TARGET_BUY_USD' | 'SKIP_CREATOR_BUYS' | 'ALLOWED_CHAINS' | 'ALLOWED_PROGRAMS' | 'STOP_LOSS_PCT' | 'EXIT_MODE' | 'TAKE_PROFIT_PCT' | 'TRAIL_PCT' | 'MAX_HOLD_MIN' | 'PAPER_ENTRY_DELAY_SEC' | 'PAPER_EXIT_DELAY_SEC' | 'PAPER_IMPACT_PCT'>;
+type Lab = Pick<SettingsValues, 'LAB_DAYS' | 'LAB_MIN_TRADES' | 'LAB_MAX_PER_SOURCE' | 'STAKE_PCT' | 'TIMEZONE' | 'MIN_TARGET_BUY_USD' | 'SKIP_CREATOR_BUYS' | 'ALLOWED_CHAINS' | 'ALLOWED_PROGRAMS' | 'STOP_LOSS_PCT' | 'EXIT_MODE' | 'TAKE_PROFIT_PCT' | 'TRAIL_PCT' | 'MAX_HOLD_MIN' | 'PAPER_ENTRY_DELAY_SEC' | 'PAPER_EXIT_DELAY_SEC' | 'PAPER_IMPACT_PCT'>;
 
 // The signals the engine would have looked at: the gates about the signal
 // itself, not about the moment (in a position, already traded, paused).
@@ -71,6 +71,17 @@ export function labEvents(store: Store, s: Lab, now: number): Event[] {
     if (s.ALLOWED_CHAINS === 'solana' && r.chain !== 'solana') continue;
     if (s.ALLOWED_PROGRAMS === 'pump' && !(r.chain === 'solana' && PUMP_PROGRAMS.has(r.program))) continue;
     out.push({ source: r.target, label: r.who ?? r.target.slice(0, 6), chain: r.chain === 'solana' ? SOLANA_CAIP : r.chain, mint: r.mint, at: r.at, feeRate: r.fee ?? 0 });
+  }
+  // The latest LAB_MAX_PER_SOURCE buys of each wallet are enough to judge it.
+  // With the top 100 tracked, about 220 buys an hour arrive; replaying them
+  // all would take more of pump.fun's 60 requests a minute than a run has.
+  if (s.LAB_MAX_PER_SOURCE > 0) {
+    const kept = new Map<string, number>();
+    for (let i = out.length - 1; i >= 0; i--) {
+      const n = (kept.get(out[i]!.source) ?? 0) + 1;
+      kept.set(out[i]!.source, n);
+      if (n > s.LAB_MAX_PER_SOURCE) out.splice(i, 1);
+    }
   }
   const seals = store.all<{ mint: string; chain: string | null; at: number }>(
     "select mint, chain, first_seen_at as at from verified_coins where origin = 'fresh' and first_seen_at >= ? and first_seen_at <= ?",
