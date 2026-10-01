@@ -29,6 +29,7 @@ export interface SettingsValues {
   LAB_GATE: boolean;
   LAB_DAYS: number;
   LAB_MIN_TRADES: number;
+  LAB_MAX_PER_SOURCE: number;
   LAB_EVERY_H: number;
   BANK_BASE_USD: number;
   SWEEPS_ENABLED: boolean;
@@ -96,6 +97,7 @@ export const DEFAULTS: SettingsValues = {
   LAB_GATE: true,
   LAB_DAYS: 3,
   LAB_MIN_TRADES: 20,
+  LAB_MAX_PER_SOURCE: 30,
   LAB_EVERY_H: 6,
   BANK_BASE_USD: 100,
   SWEEPS_ENABLED: true,
@@ -189,6 +191,7 @@ export const FIELDS: FieldDef[] = [
   { key: 'LAB_GATE', group: 'lab', type: 'boolean', label: 'Só operar o que o laboratório aprovou', help: 'Ligado, o bot só entra em sinais de uma fonte (carteira ou selo verde) que, refeita nos candles de 1 s com atrasos, taxas e impacto reais, fez a banca crescer nos últimos dias. Desligado, entra em tudo que passa pelos filtros — o que perdeu dinheiro em todos os testes de 01/10.' },
   { key: 'LAB_DAYS', group: 'lab', type: 'number', min: 1, max: 7, step: 1, label: 'Dias refeitos', help: 'Quantos dias de sinais o laboratório refaz. O pump.fun guarda candles de 1 s por 7 dias.' },
   { key: 'LAB_MIN_TRADES', group: 'lab', type: 'number', min: 1, max: 1000, step: 1, label: 'Mínimo de sinais para aprovar', help: 'Uma fonte com menos sinais refeitos que isto não é aprovada, por melhor que pareça: poucas operações provam pouco.' },
+  { key: 'LAB_MAX_PER_SOURCE', group: 'lab', type: 'number', min: 0, max: 1000, step: 1, zeroOff: true, label: 'Sinais mais recentes por fonte', help: 'O laboratório refaz só as compras mais recentes de cada carteira, até este número: bastam para o veredito e cabem no limite de consultas do pump.fun. 0 = todas.' },
   { key: 'LAB_EVERY_H', group: 'lab', type: 'number', min: 0, max: 168, step: 1, zeroOff: true, label: 'Rodar a cada (h)', help: 'O laboratório roda sozinho neste intervalo (e pelo botão no painel). 0 = só pelo botão.' },
 
   { key: 'BANK_BASE_USD', group: 'banca', type: 'number', min: 0, max: 1_000_000, step: 10, label: 'Base (US$)', help: 'O que fica na carteira do pump.fun depois de um resgate. Em papel, é também o saldo inicial.' },
@@ -248,7 +251,7 @@ export function validate(key: string, raw: unknown): SettingsValues[SettingKey] 
       if (typeof n !== 'number' || !Number.isFinite(n)) throw new SettingsError(`${field.label}: precisa ser um número`);
       if (field.min !== undefined && n < field.min) throw new SettingsError(`${field.label}: mínimo ${field.min}`);
       if (field.max !== undefined && n > field.max) throw new SettingsError(`${field.label}: máximo ${field.max}`);
-      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY' || field.key === 'VERIFIED_MAX_NEW_PER_READ' || field.key === 'LAB_DAYS' || field.key === 'LAB_MIN_TRADES') && !Number.isInteger(n)) {
+      if ((field.key === 'TRACK_SIZE' || field.key === 'TRIAGE_KEEP' || field.key === 'ENTRIES_PER_COIN_PER_DAY' || field.key === 'VERIFIED_MAX_NEW_PER_READ' || field.key === 'LAB_DAYS' || field.key === 'LAB_MIN_TRADES' || field.key === 'LAB_MAX_PER_SOURCE') && !Number.isInteger(n)) {
         throw new SettingsError(`${field.label}: precisa ser inteiro`);
       }
       // 0 is off, but a read every second or two would eat the whole budget.

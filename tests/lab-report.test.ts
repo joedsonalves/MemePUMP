@@ -63,6 +63,16 @@ test('only the signals the engine would have looked at are replayed, and only on
   assert.equal(labEvents(store, S, NOW).length, 1);
 });
 
+test('only the latest buys of each wallet are replayed, up to the cap', () => {
+  const { store, add } = setup();
+  for (let h = 1; h <= 6; h++) add(GOOD, 'up', h);
+  add(BAD, 'down', 2);
+  const ev = labEvents(store, { ...S, LAB_MAX_PER_SOURCE: 4 }, NOW);
+  assert.equal(ev.filter((e) => e.source === GOOD).length, 4);
+  assert.ok(ev.filter((e) => e.source === GOOD).every((e) => e.at >= NOW - 4 * 3_600_000), 'the four most recent');
+  assert.equal(ev.filter((e) => e.source === BAD).length, 1);
+});
+
 test('a wallet whose buys run is cleared, one whose buys die is not, and the reasons say why', async () => {
   const { store, add, api } = setup();
   for (let h = 1; h <= 4; h++) {
