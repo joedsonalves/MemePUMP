@@ -669,6 +669,68 @@ function renderHistory() {
   );
 }
 
+// ── the lab ───────────────────────────────────────────────────────────
+
+const signedPct = (n) => (Number.isFinite(n) ? `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(1).replace('.', ',')}%` : '—');
+const pctClass = (n) => (n > 0 ? 'gain' : n < 0 ? 'loss' : '');
+
+// The last replay of every source, and the verdict the gate reads: what is
+// allowed to trade, and why everything else is not.
+function renderLab() {
+  skeleton(
+    '#card-lab',
+    `<div class="row" style="margin-top:0">
+      <button class="btn primary" data-action="lab" id="btn-lab">Rodar laboratório agora</button>
+      <span id="lab-gate"></span>
+    </div>
+    <div id="lab-status" style="margin-top:10px"></div>
+    <div id="lab-table" style="margin-top:10px"></div>`,
+  );
+  const L = S.lab;
+  const v = S.settings.values;
+  const r = L.last;
+  $('#btn-lab').disabled = L.running;
+  setHTML(
+    $('#lab-gate'),
+    v.LAB_GATE
+      ? `<span class="chip gain">trava ligada</span> <span class="muted">só opero fonte aprovada · roda ${v.LAB_EVERY_H ? `a cada ${esc(v.LAB_EVERY_H)} h` : 'só pelo botão'}</span>`
+      : '<span class="chip warn">trava desligada</span> <span class="muted">opero tudo que passa pelos filtros</span>',
+  );
+  const cleared = r ? r.sources.filter((x) => x.cleared) : [];
+  setHTML(
+    $('#lab-status'),
+    L.running
+      ? `<span class="spinner"></span> ${esc(L.step)}`
+      : L.error
+        ? `<span class="loss">Falhou: ${esc(L.error)}</span>`
+        : r
+          ? `Rodou às ${when(r.at)} · últimos ${r.days} dias · <b>${r.replayed}</b> sinais refeitos${r.unreplayable ? ` (${r.unreplayable} sem candles)` : ''} · regra ${esc(r.rule)} · ${r.stakePct}% da banca por operação<br>
+             Tudo junto: média <b class="${pctClass(r.overall.evPct)}">${signedPct(r.overall.evPct)}</b> por operação, banca <b class="${pctClass(r.overall.logGrowthPct)}">${signedPct(r.overall.logGrowthPct)}</b> por operação · ${cleared.length ? `<b class="gain">aprovadas: ${cleared.map((x) => esc(x.label)).join(', ')}</b>` : '<b>nenhuma fonte aprovada</b>'}`
+          : '<span class="muted">Ainda não rodou. Ele refaz os sinais dos últimos dias nos candles de 1 s do pump.fun, com os atrasos, as taxas e o impacto de verdade, e diz quais fontes fariam a banca crescer.</span>',
+  );
+  const rows = (r?.sources ?? [])
+    .map(
+      (x) => `<tr>
+      <td>${x.key === 'seal' ? '<span class="chip gain">selo verde</span>' : profileLink(x.key, x.label)}</td>
+      <td class="num">${x.summary.n}</td>
+      <td class="num ${pctClass(x.summary.evPct)}">${signedPct(x.summary.evPct)}</td>
+      <td class="num ${pctClass(x.summary.medianPct)}">${signedPct(x.summary.medianPct)}</td>
+      <td class="num">${Math.round(x.summary.winPct)}%</td>
+      <td class="num ${pctClass(x.summary.logGrowthPct)}">${signedPct(x.summary.logGrowthPct)}</td>
+      <td class="muted">${x.byDay.map((d) => `${d.day.slice(8)}: <span class="${pctClass(d.evPct)}">${signedPct(d.evPct)}</span>`).join(' · ')}</td>
+      <td>${x.cleared ? '<span class="chip gain">aprovada</span>' : '<span class="chip loss">reprovada</span>'}</td>
+      <td class="wrap muted">${esc(x.why)}</td>
+    </tr>`,
+    )
+    .join('');
+  setHTML(
+    $('#lab-table'),
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Fonte</th><th class="num">Sinais</th><th class="num">Média</th><th class="num">Mediana</th><th class="num">Acerto</th><th class="num">Banca/op.</th><th>Por dia</th><th>Veredito</th><th>Motivo</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '',
+  );
+}
+
 // ── the green seal ────────────────────────────────────────────────────
 
 const ARRIVAL = {
@@ -898,6 +960,7 @@ const ACTIONS = {
     if (ok) await act(() => post('/api/triage'), 'Triagem iniciada — acompanhe no card Triagem');
   },
   mode: modeDialog,
+  lab: () => act(() => post('/api/lab'), 'Laboratório rodando — acompanhe no card'),
   'cal-prev': () => calMove(-1),
   'cal-next': () => calMove(1),
   'cal-today': () => {
@@ -949,6 +1012,7 @@ function render() {
   renderBanner();
   renderBank();
   renderPosition();
+  renderLab();
   renderTargets();
   renderTriage();
   renderSignals();

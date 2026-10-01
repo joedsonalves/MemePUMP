@@ -74,6 +74,7 @@ export function snapshot(d: ServerDeps) {
     health: d.engine.health,
     triage: { ...d.engine.triage, run: lastTriageRun(d.store) },
     seal: d.engine.sealView(),
+    lab: d.engine.lab,
     logs: d.log.recent().slice(-80),
   };
 }
@@ -123,7 +124,7 @@ export function createServer(d: ServerDeps): http.Server {
       push('state', snapshot(d));
     }, 300);
   };
-  for (const e of ['signal', 'position', 'bank', 'targets', 'state', 'triage', 'seal']) d.engine.on(e, pushState);
+  for (const e of ['signal', 'position', 'bank', 'targets', 'state', 'triage', 'seal', 'lab']) d.engine.on(e, pushState);
   // The fast-moving parts travel on their own light events, so the page does
   // not rebuild every card (and every button under my mouse) several times a second.
   d.engine.on('price', (view) => clients.size && push('price', view));
@@ -195,6 +196,10 @@ export function createServer(d: ServerDeps): http.Server {
     '/api/health': () => d.engine.runHealthCheck(),
     '/api/triage': () => {
       void d.engine.runTriage();
+      return { started: true };
+    },
+    '/api/lab': () => {
+      void d.engine.runLab();
       return { started: true };
     },
   };

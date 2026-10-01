@@ -54,6 +54,8 @@ test('the page and the state are served', async () => {
     assert.equal(state.strategy, 'copy');
     assert.equal(state.seal.pollSec, 10);
     assert.deepEqual(state.seal.recent, []);
+    assert.equal(state.lab.last, null, 'no lab report yet');
+    assert.equal(state.settings.values.LAB_GATE, true);
   });
 });
 
